@@ -15,8 +15,10 @@
         "label": "main",
         "create": false,
         "title": "linuxmeeter",
-        "width": 1136,
+        "width": 1240,
         "height": 800,
+        "minWidth": 480,
+        "minHeight": 480,
         "decorations": false,
         "transparent": false,
         "resizable": true

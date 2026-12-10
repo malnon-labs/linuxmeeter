@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use lm_protocol::{
@@ -12,6 +12,8 @@ use tauri::{Emitter, Manager};
 struct AppData {
     cmd_tx: pipewire::channel::Sender<EngineCommand>,
     state: Arc<RwLock<Option<AppState>>>,
+    /// Size of the last window, so the next one opens the same way.
+    window_size: Mutex<Option<tauri::LogicalSize<f64>>>,
 }
 
 fn send(data: &tauri::State<AppData>, cmd: EngineCommand) -> Result<(), String> {
@@ -99,8 +101,12 @@ fn show_mixer(app: &tauri::AppHandle) -> tauri::Result<()> {
     let window = match app.get_webview_window("main") {
         Some(w) => w,
         None => {
-            let config = app.config().app.windows.first().expect("window config");
-            tauri::WebviewWindowBuilder::from_config(app, config)?.build()?
+            let mut config = app.config().app.windows.first().expect("window config").clone();
+            if let Some(size) = *app.state::<AppData>().window_size.lock().expect("size lock") {
+                config.width = size.width;
+                config.height = size.height;
+            }
+            tauri::WebviewWindowBuilder::from_config(app, &config)?.build()?
         }
     };
     window.show()?;
@@ -108,6 +114,17 @@ fn show_mixer(app: &tauri::AppHandle) -> tauri::Result<()> {
     window.set_focus()?;
     set_meters(app, true);
     Ok(())
+}
+
+fn remember_size(window: &tauri::Window) {
+    // A maximized size would reopen as a huge floating window.
+    if window.is_maximized().unwrap_or(false) {
+        return;
+    }
+    if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
+        let data = window.state::<AppData>();
+        *data.window_size.lock().expect("size lock") = Some(size.to_logical(scale));
+    }
 }
 
 /// WebKit keeps a closed window's web process alive, and starts another one
@@ -121,6 +138,52 @@ fn end_web_process(window: &tauri::Window) {
         if let Err(e) = result {
             tracing::warn!("could not end the web process: {e}");
         }
+    }
+}
+
+/// Tray icon: a left click opens the mixer, a right click the menu. Closing
+/// the window destroys it; the engine (and all virtual devices) keeps running
+/// until Quit.
+fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let show = tauri::menu::MenuItem::with_id(app, "show", "Show mixer", true, None::<&str>)?;
+    let quit = tauri::menu::MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = tauri::menu::Menu::with_items(app, &[&show, &quit])?;
+    TrayIconBuilder::with_id("main")
+        .icon(app.default_window_icon().expect("window icon").clone())
+        .tooltip("linuxmeeter")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                open_mixer(tray.app_handle());
+            }
+        })
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => open_mixer(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .build(app)?;
+    Ok(())
+}
+
+/// At login the desktop's tray may not be up yet; give it ten seconds.
+fn build_tray_when_ready(app: &tauri::AppHandle) -> bool {
+    for attempt in 1..=20 {
+        match build_tray(app) {
+            Ok(()) => return true,
+            Err(e) if attempt == 20 => tracing::warn!("no tray icon: {e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+    false
+}
+
+fn open_mixer(app: &tauri::AppHandle) {
+    if let Err(e) = show_mixer(app) {
+        tracing::error!("could not open the mixer window: {e}");
     }
 }
 
@@ -172,7 +235,11 @@ fn main() {
     let state: Arc<RwLock<Option<AppState>>> = Arc::new(RwLock::new(None));
 
     tauri::Builder::default()
-        .manage(AppData { cmd_tx: engine.cmd_tx.clone(), state: state.clone() })
+        .manage(AppData {
+            cmd_tx: engine.cmd_tx.clone(),
+            state: state.clone(),
+            window_size: Mutex::new(None),
+        })
         .invoke_handler(tauri::generate_handler![
             get_state,
             set_gain,
@@ -210,28 +277,11 @@ fn main() {
                 })
                 .expect("spawn event pump");
 
-            // Tray: closing the window destroys it; the engine (and all virtual
-            // devices) keeps running until Quit.
-            let show = tauri::menu::MenuItem::with_id(app, "show", "Show mixer", true, None::<&str>)?;
-            let quit = tauri::menu::MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = tauri::menu::Menu::with_items(app, &[&show, &quit])?;
-            tauri::tray::TrayIconBuilder::with_id("main")
-                .icon(app.default_window_icon().expect("window icon").clone())
-                .tooltip("linuxmeeter")
-                .menu(&menu)
-                .show_menu_on_left_click(true)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Err(e) = show_mixer(app) {
-                            tracing::error!("could not open the mixer window: {e}");
-                        }
-                    }
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .build(app)?;
+            // Without a tray nothing could bring a closed window back, so
+            // open it even when asked to start minimized.
+            let has_tray = build_tray_when_ready(app.handle());
 
-            if std::env::args().any(|a| a == "--minimized") {
+            if has_tray && std::env::args().any(|a| a == "--minimized") {
                 set_meters(app, false);
             } else {
                 show_mixer(app.handle())?;
@@ -239,16 +289,22 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            tauri::WindowEvent::CloseRequested { .. } => end_web_process(window),
+            tauri::WindowEvent::CloseRequested { .. } => {
+                remember_size(window);
+                end_web_process(window);
+            }
             tauri::WindowEvent::Destroyed => set_meters(window, false),
             _ => {}
         })
         .build(tauri::generate_context!())
         .expect("error building linuxmeeter")
-        .run(move |_app, event| match event {
+        .run(move |app, event| match event {
             // Closing the last window is not quitting; only the tray's Quit
-            // (which carries an exit code) ends the process.
-            tauri::RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            // (which carries an exit code) ends the process. With no tray,
+            // closing the window has to quit.
+            tauri::RunEvent::ExitRequested { code: None, api, .. } if app.tray_by_id("main").is_some() => {
+                api.prevent_exit()
+            }
             tauri::RunEvent::Exit => {
                 // Graceful engine shutdown -> modules unload -> zero lm.* nodes left.
                 let _ = cmd_tx.send(EngineCommand::Shutdown);

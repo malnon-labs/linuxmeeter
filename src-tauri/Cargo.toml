@@ -9,7 +9,10 @@ description = "VoiceMeeter-style virtual audio mixer for Linux (PipeWire)"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2.12", features = ["tray-icon", "image-png"] }
+# Not used directly: `ksni` switches Tauri's tray to the StatusNotifierItem
+# backend. The default AppIndicator one never reports clicks on Linux.
+tray-icon = { version = "0.25", default-features = false, features = ["ksni"] }
 lm-protocol = { path = "../crates/lm-protocol" }
 lm-engine = { path = "../crates/lm-engine" }
 pipewire = "0.10"
