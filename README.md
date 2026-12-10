@@ -1,4 +1,39 @@
-# linuxmeeter
+# linuxmeeter (fork)
+
+A fork of [linuxmeeter](https://github.com/dslapelis/linuxmeeter) by Daniel
+Slapelis. What's changed is listed first; the original README follows.
+
+## Changes in this fork
+
+**Added**
+- A third hardware output (A3)
+- RNNoise noise suppression on microphone inputs
+- A resizable window (starting from work by Kian Ross): the mixer shrinks to
+  fit, and moves the outputs under the inputs when the window gets narrow
+- A left click on the tray icon opens the mixer; right click shows the menu
+
+**Improved**
+- Much less memory in the tray: about 242 MB down to 120 MB on my system
+- Any audio device can be selected, including virtual ones
+
+**Fixed**
+- Outputs reconnect when their device comes back
+- A crash when PipeWire removes a device
+- Mono microphones only playing on one side
+
+**Differences when installing**
+- `libayatana-appindicator` is no longer needed
+- The tray icon needs KDE, or GNOME with a tray extension
+- Noise suppression needs `librnnoise_ladspa.so` in `~/.ladspa` or a system
+  LADSPA folder. Without it everything else still works. To turn it off for
+  one input, set `denoise = false` on that strip in your profile
+
+---
+
+# Original README
+
+The screenshots below are from the original app.
+
 
 A VoiceMeeter-style virtual audio mixer for Linux, built natively on
 **PipeWire**. Route any app or microphone through gated, compressed, EQ'd
@@ -21,14 +56,9 @@ OBS, or any recorder can use.
 
   ![Dynamics panel](docs/screenshot-dyn.png)
 
-- **Output buses** — A1/A2/A3 to hardware devices, B1/B2 as **virtual
+- **Output buses** — A1/A2 to hardware devices, B1/B2 as **virtual
   microphones** (post-limiter) selectable in any app
-- **Noise suppression** — hardware strips run RNNoise when
-  `librnnoise_ladspa.so` is installed (`~/.ladspa` or the system LADSPA
-  directories); set `denoise = false` on a strip in the profile to skip it
-- **Light in the tray** — closing the window unloads the web engine and
-  pauses metering
-- **Routing matrix** — A1/A2/A3/B1/B2 toggles per strip, applied as live
+- **Routing matrix** — A1/A2/B1/B2 toggles per strip, applied as live
   PipeWire links; mute/solo; peak/RMS metering with clip latch at 30 fps
 - **Default-output takeover** — one click makes the System strip your
   default sink so *all* desktop audio flows through the mixer
