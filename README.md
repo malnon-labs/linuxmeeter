@@ -8,8 +8,9 @@ Slapelis. What's changed is listed first; the original README follows.
 **Added**
 - A third hardware output (A3)
 - **An Apps panel** (gear icon) to pick which channel each app always plays on,
-  for example your browser on one and voice chat on another. It is remembered,
-  including after the mixer restarts
+  for example your browser on one and voice chat on another. Whatever is making
+  sound shows up in the list. Only the apps you set are saved, so every game you
+  launch once doesn't pile up there
 - **A restart audio button** (top right) for when a microphone or output gets
   stuck. It reloads the hardware inputs and outputs without closing the app.
   Your devices and settings stay as they are, and the virtual devices stay up
@@ -27,6 +28,9 @@ Slapelis. What's changed is listed first; the original README follows.
 - Any audio device can be selected, including virtual ones
 
 **Fixed**
+- Apps no longer end up on the wrong channel after you quit and reopen the mixer
+  (a browser playing on the game channel, for example). Set them in the Apps
+  panel and they move back
 - Outputs reconnect when their device comes back
 - A crash when PipeWire removes a device
 - Mono microphones only playing on one side
