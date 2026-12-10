@@ -683,6 +683,7 @@ fn restart_audio_reloads_hardware_paths_and_leaves_virtual_devices_up() {
     b1.target_hw_key = None;
     let profile = Profile {
         apps: Default::default(),
+        released_apps: Default::default(),
         take_default_output: false,
         strips: vec![mic.clone(), system.clone()],
         buses: vec![a1.clone(), b1.clone()],
@@ -736,7 +737,7 @@ fn remembered_apps_are_pointed_at_their_strip_even_after_a_restart() {
     let system = strip(2);
     save_profile(
         "Default",
-        &Profile { take_default_output: false, strips: vec![system.clone()], buses: vec![bus_a1()], apps: Default::default() },
+        &Profile { take_default_output: false, strips: vec![system.clone()], buses: vec![bus_a1()], apps: Default::default(), released_apps: Default::default() },
     )
     .expect("write test profile");
 
@@ -814,6 +815,17 @@ fn remembered_apps_are_pointed_at_their_strip_even_after_a_restart() {
     send(EngineCommand::SetAppStrip { app: name, strip: None });
     rig.settle(500);
     assert_eq!(last_write(), Some("-1".into()), "forgetting an app releases it");
+
+    // Forgotten while closed: the session manager still has the old target
+    // saved, so the app must be released when it next opens.
+    send(EngineCommand::SetAppStrip { app: "later-player".into(), strip: Some(system.id) });
+    send(EngineCommand::SetAppStrip { app: "later-player".into(), strip: None });
+    rig.settle(300);
+    rig.tone("later-player", 330.0, 0.1);
+    rig.settle(1500);
+    let later = rig.state.borrow().model.node_by_name("later-player").expect("second app").id;
+    let released = writes.borrow().iter().rev().find(|w| w.0 == later).map(|w| w.1.clone());
+    assert_eq!(released, Some("-1".into()), "forgotten while closed, never released");
 
     send(EngineCommand::Shutdown);
     rig.settle(300);

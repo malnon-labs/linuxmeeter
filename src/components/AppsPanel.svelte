@@ -35,7 +35,7 @@
       <ul>
         {#each mixer.apps as app (app.name)}
           <li>
-            <span class="dot" class:playing={app.playing} title={app.playing ? "Playing now" : "Not playing"}></span>
+            <span class="dot" class:playing={app.playing} title={app.playing ? "Open now" : "Not running"}></span>
             <span class="name" title={app.name}>{app.name}</span>
             <select
               aria-label="Channel for {app.name}"

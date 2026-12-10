@@ -6,10 +6,10 @@
 //! pods for volume/mute/DSP params, and the 30 Hz meter drain.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lm_protocol::{
     AppState, BusId, BusState, CompParams, DeviceInfo, EngineCommand, EngineEvent, EqParams,
@@ -49,6 +49,9 @@ pub fn spawn() -> EngineHandle {
     EngineHandle { cmd_tx, evt_rx }
 }
 
+/// How long a new app stream is left alone before its rule is applied.
+const APP_SETTLE: Duration = Duration::from_millis(500);
+
 struct Engine {
     context: ContextRc,
     core: CoreRc,
@@ -76,11 +79,16 @@ struct Engine {
     seq: u32,
     /// App name -> strip it always plays on.
     app_rules: apps::Rules,
-    /// Target serial last sent for each app stream, by stream node id.
+    /// See `Profile::released_apps`.
+    released_apps: BTreeSet<String>,
+    /// Target serial last sent for each app stream. Keyed by the stream's global
+    /// id, which is what the metadata call takes; pruned when the global goes.
     sent_targets: HashMap<u32, u64>,
-    /// A stream or strip appeared; apply the rules on the next timer tick,
+    /// When a stream or strip last appeared. Rules are applied a moment later,
     /// after the session manager has had its own say about a new stream.
-    apps_pending: bool,
+    apps_pending: Option<Instant>,
+    /// Global id of the bound metadata, to notice the session manager leaving.
+    metadata_id: Option<u32>,
     /// Whether the taps run and the 30 Hz drain emits. Off while there is no window.
     meters_on: bool,
 }
@@ -99,6 +107,7 @@ impl Engine {
         }
         let profile = crate::persist::Profile {
             apps: self.app_rules.clone(),
+            released_apps: self.released_apps.clone(),
             take_default_output: self.app.take_default_output,
             strips: self.app.strips.clone(),
             buses: self.app.buses.clone(),
@@ -142,6 +151,7 @@ impl Engine {
             self.app.buses = p.buses;
             self.app.take_default_output = p.take_default_output;
             self.app_rules = p.apps;
+            self.released_apps = p.released_apps;
             self.app.profile_name = profile_name;
             for s in &mut self.app.strips {
                 if s.kind == StripKind::Hardware {
@@ -259,7 +269,7 @@ impl Engine {
         }
 
         self.built = true;
-        self.apps_pending = true;
+        self.apps_pending = Some(Instant::now());
         self.apply_meters_active(); // the window may already be closed
         self.reconcile();
         if self.app.take_default_output {
@@ -349,7 +359,19 @@ impl Engine {
     fn apply_app_rules(&mut self) {
         // Not ready yet: stay pending and try again on the next tick.
         let Some((md, _)) = &self.metadata else { return };
-        self.apps_pending = false;
+        self.apps_pending = None;
+        let mut released = BTreeSet::new();
+        for node in self.model.nodes.values() {
+            if apps::is_app_stream(node) && self.released_apps.contains(&node.app) {
+                // -1: no fixed target, follow the default again.
+                md.set_property(node.id, "target.object", Some("Spa:Id"), Some("-1"));
+                released.insert(node.app.clone());
+            }
+        }
+        for app in released {
+            self.released_apps.remove(&app);
+            self.dirty = true;
+        }
         for (stream, serial) in apps::pending_moves(&self.model, &self.app_rules, &self.app.strips, &self.sent_targets) {
             tracing::info!("stream {stream} -> sink serial {serial}");
             md.set_property(stream, "target.object", Some("Spa:Id"), Some(&serial.to_string()));
@@ -368,8 +390,10 @@ impl Engine {
         match strip {
             Some(id) => {
                 if !self.app.strips.iter().any(|s| s.id == id && s.kind == StripKind::Virtual) {
+                    self.send_state(); // undo the UI's optimistic update
                     return;
                 }
+                self.released_apps.remove(&app);
                 self.app_rules.insert(app, id);
                 // Say it again even if unchanged: the app may have been moved by hand.
                 for stream in &streams {
@@ -378,7 +402,9 @@ impl Engine {
                 self.apply_app_rules();
             }
             None => {
-                self.app_rules.remove(&app);
+                if self.app_rules.remove(&app).is_some() && streams.is_empty() {
+                    self.released_apps.insert(app);
+                }
                 for stream in streams {
                     self.sent_targets.remove(&stream);
                     if let Some((md, _)) = &self.metadata {
@@ -779,7 +805,9 @@ fn run(
         pending_bus_reloads: Vec::new(),
         app_rules: Default::default(),
         sent_targets: HashMap::new(),
-        apps_pending: false,
+        released_apps: Default::default(),
+        apps_pending: None,
+        metadata_id: None,
         seq: 0,
         meters_on: true,
     }));
@@ -802,7 +830,7 @@ fn run(
                         let is_app = apps::is_app_stream(&n);
                         // A new app, or one of our sinks coming (back) up.
                         if is_app || n.media_class == "Audio/Sink" && name.starts_with("lm.strip.") {
-                            e.apps_pending = true;
+                            e.apps_pending = Some(Instant::now());
                         }
                         e.model.nodes.insert(global.id, n);
                         if e.wanted_controls.contains(&name) && !e.nodes.contains_key(&name) {
@@ -888,6 +916,8 @@ fn run(
                                 })
                                 .register();
                             e.metadata = Some((md, Box::new(listener)));
+                            e.metadata_id = Some(global.id);
+                            e.apps_pending = Some(Instant::now());
                         }
                     }
                     _ => {}
@@ -898,6 +928,13 @@ fn run(
                 let removed_name = e.model.nodes.get(&id).map(|n| n.name.clone());
                 e.model.remove_global(id);
                 e.sent_targets.remove(&id);
+                // The session manager restarted: bind its next metadata, and
+                // tell it everything again.
+                if e.metadata_id == Some(id) {
+                    e.metadata = None;
+                    e.metadata_id = None;
+                    e.sent_targets.clear();
+                }
                 {
                     let Engine { links, model, .. } = &mut *e;
                     links.prune_dead(model);
@@ -987,7 +1024,7 @@ fn run(
         let engine = engine.clone();
         mainloop.loop_().add_timer(move |_| {
             let mut e = engine.borrow_mut();
-            if e.built && e.apps_pending {
+            if e.built && e.apps_pending.is_some_and(|since| since.elapsed() >= APP_SETTLE) {
                 e.apply_app_rules();
             }
         })

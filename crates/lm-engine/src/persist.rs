@@ -20,6 +20,10 @@ pub struct Profile {
     /// App name -> virtual strip it always plays on.
     #[serde(default)]
     pub apps: crate::apps::Rules,
+    /// Apps forgotten while closed. The session manager still has their old
+    /// target saved, so each is released the next time it opens, then dropped.
+    #[serde(default)]
+    pub released_apps: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,6 +162,7 @@ mod tests {
     fn profile(strips: Vec<StripState>) -> Profile {
         Profile {
             apps: Default::default(),
+            released_apps: Default::default(),
             take_default_output: false,
             strips,
             buses: vec![BusState {
@@ -186,9 +191,10 @@ mod tests {
     #[test]
     fn profiles_without_app_rules_still_load() {
         let text = toml::to_string_pretty(&profile(vec![strip(1, StripKind::Virtual)])).expect("serialize");
-        let old = text.replace("[apps]", "");
+        let old = text.replace("[apps]", "").replace("released_apps = []", "");
         assert!(!old.contains("apps"));
-        assert!(toml::from_str::<Profile>(&old).expect("parse").apps.is_empty());
+        let loaded = toml::from_str::<Profile>(&old).expect("parse");
+        assert!(loaded.apps.is_empty() && loaded.released_apps.is_empty());
     }
 
     /// Solo is a live performance state. Restoring it would leave the user
