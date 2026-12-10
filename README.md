@@ -44,6 +44,31 @@ Slapelis. What's changed is listed first; the original README follows.
   LADSPA folder. Without it everything else still works. To turn it off for
   one input, set `denoise = false` on that strip in your profile
 
+## Screenshots of this fork
+
+![The mixer at its default size](docs/fork/default.png)
+
+### Apps panel
+
+![Choosing which channel each app plays on](docs/fork/apps.png)
+
+### Resizing
+
+Narrower, the whole mixer scales down:
+
+![Narrower window](docs/fork/narrower.png)
+
+Shorter, the color pad hides:
+
+![Short window](docs/fork/short.png)
+
+Small, the outputs move under the inputs. The Apps panel fits here too:
+
+<p>
+  <img src="docs/fork/small.png" width="48%" alt="Small window with outputs under the inputs">
+  <img src="docs/fork/apps-small.png" width="48%" alt="Apps panel in a small window">
+</p>
+
 ---
 
 # Original README
