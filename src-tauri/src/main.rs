@@ -141,7 +141,8 @@ fn end_web_process(window: &tauri::Window) {
     }
 }
 
-/// Tray icon: a left click opens the mixer, a right click the menu. Closing
+/// Tray icon: a left click opens or closes the mixer, a right click shows the
+/// menu. Closing
 /// the window destroys it; the engine (and all virtual devices) keeps running
 /// until Quit.
 fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
@@ -157,7 +158,7 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                open_mixer(tray.app_handle());
+                toggle_mixer(tray.app_handle());
             }
         })
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -196,6 +197,21 @@ fn wait_for_tray(app: tauri::AppHandle, minimized: bool) {
             }
         }
     });
+}
+
+/// Close an open window back to the tray; otherwise bring the mixer up.
+fn toggle_mixer(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        // Wayland does not tell a window it was minimized, so there a click on
+        // a minimized mixer closes it and the next one brings it back.
+        if !window.is_minimized().unwrap_or(false) {
+            if let Err(e) = window.close() {
+                tracing::error!("could not close the mixer window: {e}");
+            }
+            return;
+        }
+    }
+    open_mixer(app);
 }
 
 fn open_mixer(app: &tauri::AppHandle) {

@@ -8,18 +8,24 @@ Slapelis. What's changed is listed first; the original README follows.
 **Added**
 - A third hardware output (A3)
 - RNNoise noise suppression on microphone inputs
-- A resizable window (starting from work by Kian Ross): the mixer shrinks to
-  fit, and moves the outputs under the inputs when the window gets narrow
-- A left click on the tray icon opens the mixer; right click shows the menu
+- **A resizable window.** The whole mixer shrinks to fit as you resize it.
+  The color pad hides when the window is short, and the outputs move under the
+  inputs when it gets narrow, so every channel stays in view. The window
+  reopens at the size you left it. Built on work by Kian Ross
+- **Tray clicks.** A left click opens the mixer and another closes it back to
+  the tray; a right click shows the menu
 
 **Improved**
-- Much less memory in the tray: about 242 MB down to 120 MB on my system
+- Much less memory in the tray: about 242 MB down to 120 MB on my system,
+  because closing the window unloads the web UI and pauses the level meters
 - Any audio device can be selected, including virtual ones
 
 **Fixed**
 - Outputs reconnect when their device comes back
 - A crash when PipeWire removes a device
 - Mono microphones only playing on one side
+- Scrolling over a fader no longer changes the volume when the mixer is
+  scrolling
 
 **Differences when installing**
 - `libayatana-appindicator` is no longer needed
@@ -33,7 +39,6 @@ Slapelis. What's changed is listed first; the original README follows.
 # Original README
 
 The screenshots below are from the original app.
-
 
 A VoiceMeeter-style virtual audio mixer for Linux, built natively on
 **PipeWire**. Route any app or microphone through gated, compressed, EQ'd
