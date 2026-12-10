@@ -183,16 +183,17 @@ pub fn virtual_strip_args(sink_name: &str, label: &str, autoconnect_output: bool
 /// node (`hw_target` = its `node.name`), processed through the same
 /// gate → comp → EQ graph. Output appears as `<strip_name>.out`.
 ///
-/// `denoiser` is the path of the RNNoise plugin; when given it runs first, on
-/// the left capture channel, and feeds both sides of the gate.
+/// `denoiser` is the path of the RNNoise plugin; when given it runs first, on a
+/// mono mix of the two capture channels, and feeds both sides of the gate.
 pub fn hardware_strip_args(strip_name: &str, label: &str, hw_target: &str, denoiser: Option<&str>) -> String {
     let nodes = if let Some(plugin) = denoiser {
         json!([
+            { "type": "builtin", "name": "mix", "label": "mixer", "control": { "Gain 1": 0.5, "Gain 2": 0.5 } },
             {
                 "type": "ladspa",
                 "name": "rnnoise",
                 "plugin": plugin,
-                // Mono: the mic is mono and captured as duplicated stereo, so a
+                // Mono: a mic is usually captured as duplicated stereo, so a
                 // stereo instance would denoise the same signal twice.
                 "label": "noise_suppressor_mono",
                 "control": {
@@ -215,6 +216,7 @@ pub fn hardware_strip_args(strip_name: &str, label: &str, hw_target: &str, denoi
 
     let links = if denoiser.is_some() {
         json!([
+            { "output": "mix:Out", "input": "rnnoise:Input" },
             { "output": "rnnoise:Output", "input": "gate:in_l" },
             { "output": "rnnoise:Output", "input": "gate:in_r" },
             { "output": "gate:out_l", "input": "comp:in_l" },
@@ -232,13 +234,12 @@ pub fn hardware_strip_args(strip_name: &str, label: &str, hw_target: &str, denoi
     };
 
     let inputs = if denoiser.is_some() {
-        // Right capture channel is a copy of the left; drop it.
-        json!([ "rnnoise:Input", null ])
+        json!([ "mix:In 1", "mix:In 2" ])
     } else {
         json!([ "gate:in_l", "gate:in_r" ])
     };
 
-    json!({
+    let mut args = json!({
         "node.description": label,
         "media.name": label,
         "filter.graph": {
@@ -268,9 +269,14 @@ pub fn hardware_strip_args(strip_name: &str, label: &str, hw_target: &str, denoi
             "node.virtual": true,
             "state.restore-props": false,
         },
-    })
-    .to_string()
+    });
+    if denoiser.is_some() {
+        // RNNoise only understands 48 kHz.
+        args["audio.rate"] = json!(48000);
+    }
+    args.to_string()
 }
+
 /// Module args for an output bus.
 ///
 /// `hw_target` = Some(node.name of a hardware sink) makes an A-bus whose
@@ -452,9 +458,25 @@ mod tests {
     #[test]
     fn denoiser_leads_the_chain_whatever_the_strip_is_called() {
         let v = parse(&hardware_strip_args("lm.strip.1", "Anything", "src", Some("/x/librnnoise_ladspa.so")));
-        assert_eq!(v["filter.graph"]["nodes"][0]["name"], "rnnoise");
-        assert_eq!(v["filter.graph"]["nodes"][0]["plugin"], "/x/librnnoise_ladspa.so");
-        assert_eq!(v["filter.graph"]["inputs"][0], "rnnoise:Input");
+        assert_eq!(v["filter.graph"]["nodes"][1]["name"], "rnnoise");
+        assert_eq!(v["filter.graph"]["nodes"][1]["plugin"], "/x/librnnoise_ladspa.so");
+    }
+
+    /// A microphone on the right input of a stereo interface must not vanish.
+    #[test]
+    fn denoiser_hears_both_capture_channels() {
+        let v = parse(&hardware_strip_args("lm.strip.1", "Mic", "src", Some("/x.so")));
+        assert_eq!(v["filter.graph"]["inputs"], serde_json::json!(["mix:In 1", "mix:In 2"]));
+        assert_eq!(v["filter.graph"]["links"][0], serde_json::json!({ "output": "mix:Out", "input": "rnnoise:Input" }));
+    }
+
+    /// RNNoise only understands 48 kHz.
+    #[test]
+    fn denoised_strips_run_at_48_khz() {
+        let on = parse(&hardware_strip_args("lm.strip.1", "Mic", "src", Some("/x.so")));
+        assert_eq!(on["audio.rate"], 48000);
+        let off = parse(&hardware_strip_args("lm.strip.1", "Mic", "src", None));
+        assert!(off.get("audio.rate").is_none());
     }
 
     #[test]

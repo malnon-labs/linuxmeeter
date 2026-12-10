@@ -644,3 +644,19 @@ fn hiding_the_mixer_publishes_the_latest_gains_and_showing_resumes_meters() {
     send(EngineCommand::Shutdown);
     std::thread::sleep(Duration::from_millis(300));
 }
+
+/// The denoiser graph mixes a builtin node with a LADSPA plugin; a bad port
+/// name only shows up when PipeWire actually loads it.
+#[test]
+#[ignore = "requires a PipeWire daemon; run with `make test-audio`"]
+fn denoised_hardware_strip_loads() {
+    require_private_daemon();
+    let Some(plugin) = lm_engine::filterchain::rnnoise_plugin() else {
+        eprintln!("RNNoise plugin not installed; nothing to check");
+        return;
+    };
+    let mut rig = Rig::new();
+    rig.load(&lm_engine::filterchain::hardware_strip_args("lm.strip.9", "Mic", SINK, Some(&plugin)));
+    rig.settle(600);
+    assert!(rig.node_exists("lm.strip.9.out"), "denoised strip did not appear");
+}
