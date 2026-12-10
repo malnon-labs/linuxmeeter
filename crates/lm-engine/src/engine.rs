@@ -73,7 +73,7 @@ struct Engine {
     /// Reloaded from a timer, because the bus's playback stream never re-targets on its own.
     pending_bus_reloads: Vec<BusId>,
     seq: u32,
-    /// Whether the 30 Hz drain emits. Off while the window is hidden.
+    /// Whether the taps run and the 30 Hz drain emits. Off while there is no window.
     meters_on: bool,
 }
 
@@ -248,6 +248,7 @@ impl Engine {
         }
 
         self.built = true;
+        self.apply_meters_active(); // the window may already be closed
         self.reconcile();
         if self.app.take_default_output {
             self.apply_default_output(true);
@@ -553,13 +554,20 @@ impl Engine {
                 self.send_state();
             }
             EngineCommand::SetMetersEnabled { on } => {
-                // The taps keep accumulating while disabled — peak is a latched
-                // max — so discard whatever piled up rather than opening with a
-                // stale spike from minutes ago.
+                // Peak is a latched max: discard whatever was left over rather
+                // than opening with a stale spike from minutes ago.
                 if on && !self.meters_on {
                     self.meter_frame();
                 }
                 self.meters_on = on;
+                self.apply_meters_active();
+                // Before the graph is built the snapshot is empty, and a
+                // window opened later would be drawn from it.
+                if !on && self.built {
+                    // The next window is built from the last snapshot, and gain
+                    // and DSP changes do not publish one themselves.
+                    self.send_state();
+                }
             }
             EngineCommand::Shutdown => unreachable!("handled by caller"),
         }
@@ -605,6 +613,12 @@ impl Engine {
     }
 
     // ---- metering -----------------------------------------------------------
+
+    fn apply_meters_active(&self) {
+        for tap in self.strip_taps.iter().chain(&self.bus_taps) {
+            tap.set_active(self.meters_on);
+        }
+    }
 
     fn meter_frame(&mut self) -> lm_protocol::MeterFrame {
         self.seq = self.seq.wrapping_add(1);

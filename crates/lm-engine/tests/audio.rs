@@ -595,3 +595,52 @@ fn gate_threshold_opens_and_closes_the_signal() {
     );
     assert!(open > -20.0, "gate never reopened (peak {open} dBFS)");
 }
+
+/// Next engine event matching `want`, or panic after five seconds.
+fn wait_for(
+    rx: &std::sync::mpsc::Receiver<lm_protocol::EngineEvent>,
+    what: &str,
+    want: impl Fn(&lm_protocol::EngineEvent) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(e) if want(&e) => return,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// The window is destroyed when hidden and rebuilt from the last snapshot, so
+/// hiding must publish one that includes changes which emit no event (gains).
+#[test]
+#[ignore = "requires a PipeWire daemon; run with `make test-audio`"]
+fn hiding_the_mixer_publishes_the_latest_gains_and_showing_resumes_meters() {
+    use lm_protocol::{BusId, EngineCommand, EngineEvent, Target};
+    require_private_daemon();
+    let engine = lm_engine::engine::spawn();
+    wait_for(&engine.evt_rx, "the first snapshot", |e| matches!(e, EngineEvent::State(_)));
+    let send = |c| assert!(engine.cmd_tx.send(c).is_ok(), "engine gone");
+
+    // Startup emits snapshots while our own nodes appear; let those finish, or
+    // one of them would carry the new gain and hide a missing publish.
+    let settled = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < settled {
+        let _ = engine.evt_rx.recv_timeout(Duration::from_millis(100));
+    }
+    while engine.evt_rx.try_recv().is_ok() {}
+
+    send(EngineCommand::SetGain { target: Target::Bus { bus: BusId::A1 }, db: -7.0 });
+    send(EngineCommand::SetMetersEnabled { on: false });
+    wait_for(&engine.evt_rx, "a snapshot with the new gain", |e| {
+        matches!(e, EngineEvent::State(s) if s.buses.iter().any(|b| b.id == BusId::A1 && b.gain_db == -7.0))
+    });
+
+    send(EngineCommand::SetMetersEnabled { on: true });
+    wait_for(&engine.evt_rx, "meter frames", |e| matches!(e, EngineEvent::Meters(_)));
+
+    send(EngineCommand::Shutdown);
+    std::thread::sleep(Duration::from_millis(300));
+}

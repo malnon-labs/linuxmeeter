@@ -85,12 +85,42 @@ fn set_default_output(data: tauri::State<AppData>, on: bool) -> Result<(), Strin
     send(&data, EngineCommand::SetDefaultOutput { on })
 }
 
-/// Start/stop meter frames to follow window visibility. Each frame costs a
-/// script evaluation in the webview plus a canvas repaint per meter, so a
-/// mixer parked in the tray should not be paying for either.
+/// Start/stop metering to follow the window: nothing needs meters while there
+/// is none.
 fn set_meters<R: tauri::Runtime, M: Manager<R>>(manager: &M, on: bool) {
     if let Some(data) = manager.try_state::<AppData>() {
         let _ = data.cmd_tx.send(EngineCommand::SetMetersEnabled { on });
+    }
+}
+
+/// Focus the mixer window, building it (and its webview) if there is none.
+/// It is destroyed on close so a mixer in the tray carries no web engine.
+fn show_mixer(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let window = match app.get_webview_window("main") {
+        Some(w) => w,
+        None => {
+            let config = app.config().app.windows.first().expect("window config");
+            tauri::WebviewWindowBuilder::from_config(app, config)?.build()?
+        }
+    };
+    window.show()?;
+    window.unminimize()?;
+    window.set_focus()?;
+    set_meters(app, true);
+    Ok(())
+}
+
+/// WebKit keeps a closed window's web process alive, and starts another one
+/// for the next window. End it with the window to get its memory back.
+fn end_web_process(window: &tauri::Window) {
+    if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+        let result = w.with_webview(|webview| {
+            use webkit2gtk::WebViewExt;
+            webview.inner().terminate_web_process();
+        });
+        if let Err(e) = result {
+            tracing::warn!("could not end the web process: {e}");
+        }
     }
 }
 
@@ -180,7 +210,7 @@ fn main() {
                 })
                 .expect("spawn event pump");
 
-            // Tray: closing the window hides it; the engine (and all virtual
+            // Tray: closing the window destroys it; the engine (and all virtual
             // devices) keeps running until Quit.
             let show = tauri::menu::MenuItem::with_id(app, "show", "Show mixer", true, None::<&str>)?;
             let quit = tauri::menu::MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -192,11 +222,8 @@ fn main() {
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.unminimize();
-                            let _ = w.set_focus();
-                            set_meters(app, true);
+                        if let Err(e) = show_mixer(app) {
+                            tracing::error!("could not open the mixer window: {e}");
                         }
                     }
                     "quit" => app.exit(0),
@@ -205,29 +232,28 @@ fn main() {
                 .build(app)?;
 
             if std::env::args().any(|a| a == "--minimized") {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.hide();
-                    set_meters(app, false);
-                }
+                set_meters(app, false);
+            } else {
+                show_mixer(app.handle())?;
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // Close-to-tray: keep the mixer (and its devices) alive, but
-                // stop metering — nothing can see it.
-                api.prevent_close();
-                let _ = window.hide();
-                set_meters(window, false);
-            }
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { .. } => end_web_process(window),
+            tauri::WindowEvent::Destroyed => set_meters(window, false),
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("error building linuxmeeter")
-        .run(move |_app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(move |_app, event| match event {
+            // Closing the last window is not quitting; only the tray's Quit
+            // (which carries an exit code) ends the process.
+            tauri::RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            tauri::RunEvent::Exit => {
                 // Graceful engine shutdown -> modules unload -> zero lm.* nodes left.
                 let _ = cmd_tx.send(EngineCommand::Shutdown);
                 std::thread::sleep(Duration::from_millis(200));
             }
+            _ => {}
         });
 }

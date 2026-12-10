@@ -1824,6 +1824,7 @@ dependencies = [
  "tauri-build",
  "tracing",
  "tracing-subscriber",
+ "webkit2gtk",
 ]
 
 [[package]]

@@ -165,6 +165,15 @@ impl MeterTap {
     }
 }
 
+impl MeterTap {
+    /// Pause or resume the tap. A paused tap is skipped by the audio graph.
+    pub fn set_active(&self, active: bool) {
+        if let Err(e) = self._stream.set_active(active) {
+            tracing::warn!("meter {}: set_active({active}) failed: {e}", self.node_name);
+        }
+    }
+}
+
 /// &[u8] -> &[f32] without a bytemuck dependency; truncates any ragged tail.
 ///
 /// PipeWire's mapped buffers are page-aligned, so the alignment check below is
