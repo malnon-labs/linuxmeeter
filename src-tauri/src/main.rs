@@ -88,6 +88,11 @@ fn set_default_output(data: tauri::State<AppData>, on: bool) -> Result<(), Strin
 }
 
 #[tauri::command]
+fn set_app_strip(data: tauri::State<AppData>, app: String, strip: Option<u32>) -> Result<(), String> {
+    send(&data, EngineCommand::SetAppStrip { app, strip })
+}
+
+#[tauri::command]
 fn restart_audio(data: tauri::State<AppData>) -> Result<(), String> {
     send(&data, EngineCommand::RestartAudio)
 }
@@ -292,6 +297,7 @@ fn main() {
             set_bus_target,
             set_default_output,
             restart_audio,
+            set_app_strip,
             get_autostart,
             set_autostart,
         ])

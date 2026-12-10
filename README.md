@@ -7,6 +7,9 @@ Slapelis. What's changed is listed first; the original README follows.
 
 **Added**
 - A third hardware output (A3)
+- **An Apps panel** (gear icon) to pick which channel each app always plays on,
+  for example your browser on one and voice chat on another. It is remembered,
+  including after the mixer restarts
 - **A restart audio button** (top right) for when a microphone or output gets
   stuck. It reloads the hardware inputs and outputs without closing the app.
   Your devices and settings stay as they are, and the virtual devices stay up

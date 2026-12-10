@@ -17,6 +17,9 @@ pub struct Profile {
     pub take_default_output: bool,
     pub strips: Vec<StripState>,
     pub buses: Vec<BusState>,
+    /// App name -> virtual strip it always plays on.
+    #[serde(default)]
+    pub apps: crate::apps::Rules,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,6 +157,7 @@ mod tests {
 
     fn profile(strips: Vec<StripState>) -> Profile {
         Profile {
+            apps: Default::default(),
             take_default_output: false,
             strips,
             buses: vec![BusState {
@@ -166,6 +170,25 @@ mod tests {
                 limiter: LimiterParams::default(),
             }],
         }
+    }
+
+    #[test]
+    fn app_rules_survive_a_round_trip() {
+        let mut p = profile(vec![strip(3, StripKind::Virtual)]);
+        p.apps.insert("Insurgency: Sandstorm".into(), 3);
+        p.apps.insert("DayZ_x64.exe".into(), 3);
+        let text = toml::to_string_pretty(&p).expect("serialize");
+        assert_eq!(toml::from_str::<Profile>(&text).expect("parse").apps, p.apps);
+    }
+
+    /// A profile that fails to parse is replaced by the default mixer, so one
+    /// written before app rules existed must still load.
+    #[test]
+    fn profiles_without_app_rules_still_load() {
+        let text = toml::to_string_pretty(&profile(vec![strip(1, StripKind::Virtual)])).expect("serialize");
+        let old = text.replace("[apps]", "");
+        assert!(!old.contains("apps"));
+        assert!(toml::from_str::<Profile>(&old).expect("parse").apps.is_empty());
     }
 
     /// Solo is a live performance state. Restoring it would leave the user

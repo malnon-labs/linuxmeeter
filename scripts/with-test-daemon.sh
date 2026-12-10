@@ -40,6 +40,10 @@ context.properties = {
     default.clock.max-quantum = 1024
 }
 context.objects = [
+    # Normally the session manager's; lets tests see what the engine tells it.
+    { factory = metadata
+      args = { metadata.name = default }
+    }
     { factory = adapter
       args = {
         factory.name     = support.null-audio-sink

@@ -67,6 +67,10 @@ const routes = (on: BusId[]): Record<BusId, boolean> => ({
 const state: AppState = {
   profileName: "Default",
   takeDefaultOutput: false,
+  apps: [
+    { name: "Firefox", strip: null, playing: true },
+    { name: "mpv", strip: null, playing: false },
+  ],
   strips: [
     { id: 1, kind: "hardware", label: "Mic", hwKey: "alsa_input.usb-ZOOM_Corporation_UAC-2", online: true, gainDb: -4, mute: false, solo: false, routes: routes(["A2", "B1"]), gate: defaultGate(), comp: defaultComp(), eq: defaultEq() },
     { id: 2, kind: "hardware", label: "Line In", hwKey: "alsa_input.pci-0000_31_00.4.analog-stereo", online: true, gainDb: -12, mute: false, solo: false, routes: routes(["A1"]), gate: defaultGate(), comp: defaultComp(), eq: defaultEq() },
@@ -201,6 +205,11 @@ export const mockIpc: Ipc = {
     return Promise.resolve();
   },
   restartAudio: () => Promise.resolve(),
+  setAppStrip: (app, strip) => {
+    const a = state.apps.find((x) => x.name === app);
+    if (a) a.strip = strip;
+    return Promise.resolve();
+  },
   getAutostart: () => Promise.resolve(mockAutostart),
   setAutostart: (on) => {
     mockAutostart = on;

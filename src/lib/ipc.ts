@@ -22,6 +22,7 @@ export interface Ipc {
   setBusTarget(bus: BusId, hwKey: string): Promise<void>;
   setDefaultOutput(on: boolean): Promise<void>;
   restartAudio(): Promise<void>;
+  setAppStrip(app: string, strip: number | null): Promise<void>;
   getAutostart(): Promise<boolean>;
   setAutostart(on: boolean): Promise<void>;
   /** Subscribe to meter frames; returns unsubscribe. */
@@ -54,6 +55,7 @@ function tauriIpc(): Ipc {
     setBusTarget: (bus, hwKey) => invoke("set_bus_target", { bus, hwKey }),
     setDefaultOutput: (on) => invoke("set_default_output", { on }),
     restartAudio: () => invoke("restart_audio"),
+    setAppStrip: (app, strip) => invoke("set_app_strip", { app, strip }),
     getAutostart: () => invoke("get_autostart"),
     setAutostart: (on) => invoke("set_autostart", { on }),
     onMeters: (cb) => {

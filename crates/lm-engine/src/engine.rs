@@ -25,6 +25,7 @@ use pipewire::types::ObjectType;
 
 use crate::filterchain::{bus_args, hardware_strip_args, rnnoise_plugin, virtual_strip_args, LoadedModule};
 use crate::links::LinkManager;
+use crate::apps;
 use crate::meter::MeterTap;
 use crate::params;
 use crate::registry::{parse, GraphModel};
@@ -73,6 +74,13 @@ struct Engine {
     /// Reloaded from a timer, because the bus's playback stream never re-targets on its own.
     pending_bus_reloads: Vec<BusId>,
     seq: u32,
+    /// App name -> strip it always plays on.
+    app_rules: apps::Rules,
+    /// Target serial last sent for each app stream, by stream node id.
+    sent_targets: HashMap<u32, u64>,
+    /// A stream or strip appeared; apply the rules on the next timer tick,
+    /// after the session manager has had its own say about a new stream.
+    apps_pending: bool,
     /// Whether the taps run and the 30 Hz drain emits. Off while there is no window.
     meters_on: bool,
 }
@@ -80,6 +88,7 @@ struct Engine {
 impl Engine {
     fn send_state(&mut self) {
         self.refresh_devices();
+        self.app.apps = apps::list(&self.model, &self.app_rules);
         self.dirty = true;
         let _ = self.evt_tx.send(EngineEvent::State(self.app.clone()));
     }
@@ -89,6 +98,7 @@ impl Engine {
             return;
         }
         let profile = crate::persist::Profile {
+            apps: self.app_rules.clone(),
             take_default_output: self.app.take_default_output,
             strips: self.app.strips.clone(),
             buses: self.app.buses.clone(),
@@ -131,6 +141,7 @@ impl Engine {
             self.app.strips = p.strips;
             self.app.buses = p.buses;
             self.app.take_default_output = p.take_default_output;
+            self.app_rules = p.apps;
             self.app.profile_name = profile_name;
             for s in &mut self.app.strips {
                 if s.kind == StripKind::Hardware {
@@ -248,6 +259,7 @@ impl Engine {
         }
 
         self.built = true;
+        self.apps_pending = true;
         self.apply_meters_active(); // the window may already be closed
         self.reconcile();
         if self.app.take_default_output {
@@ -327,6 +339,54 @@ impl Engine {
         self.pending_bus_reloads.clear(); // they are all reloaded now
         for id in outputs {
             self.reload_bus(id);
+        }
+        self.send_state();
+    }
+
+    // ---- app routing --------------------------------------------------------
+
+    /// Point every app stream with a rule at its strip.
+    fn apply_app_rules(&mut self) {
+        // Not ready yet: stay pending and try again on the next tick.
+        let Some((md, _)) = &self.metadata else { return };
+        self.apps_pending = false;
+        for (stream, serial) in apps::pending_moves(&self.model, &self.app_rules, &self.app.strips, &self.sent_targets) {
+            tracing::info!("stream {stream} -> sink serial {serial}");
+            md.set_property(stream, "target.object", Some("Spa:Id"), Some(&serial.to_string()));
+            self.sent_targets.insert(stream, serial);
+        }
+    }
+
+    fn set_app_strip(&mut self, app: String, strip: Option<StripId>) {
+        let streams: Vec<u32> = self
+            .model
+            .nodes
+            .values()
+            .filter(|n| apps::is_app_stream(n) && n.app == app)
+            .map(|n| n.id)
+            .collect();
+        match strip {
+            Some(id) => {
+                if !self.app.strips.iter().any(|s| s.id == id && s.kind == StripKind::Virtual) {
+                    return;
+                }
+                self.app_rules.insert(app, id);
+                // Say it again even if unchanged: the app may have been moved by hand.
+                for stream in &streams {
+                    self.sent_targets.remove(stream);
+                }
+                self.apply_app_rules();
+            }
+            None => {
+                self.app_rules.remove(&app);
+                for stream in streams {
+                    self.sent_targets.remove(&stream);
+                    if let Some((md, _)) = &self.metadata {
+                        // -1: no fixed target, follow the default again.
+                        md.set_property(stream, "target.object", Some("Spa:Id"), Some("-1"));
+                    }
+                }
+            }
         }
         self.send_state();
     }
@@ -596,6 +656,7 @@ impl Engine {
                 }
             }
             EngineCommand::RestartAudio => self.restart_audio(),
+            EngineCommand::SetAppStrip { app, strip } => self.set_app_strip(app, strip),
             EngineCommand::Shutdown => unreachable!("handled by caller"),
         }
     }
@@ -716,6 +777,9 @@ fn run(
         built: false,
         dirty: false,
         pending_bus_reloads: Vec::new(),
+        app_rules: Default::default(),
+        sent_targets: HashMap::new(),
+        apps_pending: false,
         seq: 0,
         meters_on: true,
     }));
@@ -735,6 +799,11 @@ fn run(
                         let Some(n) = parse::node(global.id, props) else { return };
                         let name = n.name.clone();
                         let is_device = n.media_class == "Audio/Sink" || n.media_class == "Audio/Source";
+                        let is_app = apps::is_app_stream(&n);
+                        // A new app, or one of our sinks coming (back) up.
+                        if is_app || n.media_class == "Audio/Sink" && name.starts_with("lm.strip.") {
+                            e.apps_pending = true;
+                        }
                         e.model.nodes.insert(global.id, n);
                         if e.wanted_controls.contains(&name) && !e.nodes.contains_key(&name) {
                             if let Some(registry) = registry_weak.upgrade() {
@@ -769,7 +838,7 @@ fn run(
                                 }
                             }
                         }
-                        if e.built && (is_device || changed) {
+                        if e.built && (is_device || is_app || changed) {
                             e.send_state();
                         }
                     }
@@ -795,11 +864,14 @@ fn run(
                         }
                         let Some(registry) = registry_weak.upgrade() else { return };
                         if let Ok(md) = registry.bind::<Metadata, _>(global) {
-                            let engine2 = engine.clone();
+                            // Weak: the engine owns this listener, and a
+                            // strong handle would keep it alive after shutdown.
+                            let engine_weak = Rc::downgrade(&engine);
                             let listener = md
                                 .add_listener_local()
                                 .property(move |_subject, key, _type, value| {
-                                    let mut e = engine2.borrow_mut();
+                                    let Some(engine) = engine_weak.upgrade() else { return 0 };
+                                    let mut e = engine.borrow_mut();
                                     let name = value.and_then(parse_default_name);
                                     // Ignore our own nodes: while we ARE the
                                     // default, keep remembering the hardware
@@ -825,6 +897,7 @@ fn run(
                 let mut e = engine_rm.borrow_mut();
                 let removed_name = e.model.nodes.get(&id).map(|n| n.name.clone());
                 e.model.remove_global(id);
+                e.sent_targets.remove(&id);
                 {
                     let Engine { links, model, .. } = &mut *e;
                     links.prune_dead(model);
@@ -908,6 +981,19 @@ fn run(
     };
     bus_reload_timer
         .update_timer(Some(Duration::from_millis(750)), Some(Duration::from_millis(750)))
+        .into_result()?;
+
+    let app_timer = {
+        let engine = engine.clone();
+        mainloop.loop_().add_timer(move |_| {
+            let mut e = engine.borrow_mut();
+            if e.built && e.apps_pending {
+                e.apply_app_rules();
+            }
+        })
+    };
+    app_timer
+        .update_timer(Some(Duration::from_millis(300)), Some(Duration::from_millis(300)))
         .into_result()?;
 
     // Debounced profile auto-save.

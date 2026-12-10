@@ -85,6 +85,15 @@ export interface AppState {
   profileName: string;
   /** True while linuxmeeter's System strip is the system default output. */
   takeDefaultOutput: boolean;
+  /** Apps that are playing sound or have a remembered strip, sorted by name. */
+  apps: AppRoute[];
+}
+
+export interface AppRoute {
+  name: string;
+  /** The virtual strip this app always plays on; null follows the default. */
+  strip: number | null;
+  playing: boolean;
 }
 
 /** One batched meter update, ~30/s. Channel layout: [peakL, peakR, rmsL, rmsR] in dBFS. */

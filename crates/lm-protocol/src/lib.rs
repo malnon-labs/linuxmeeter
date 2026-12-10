@@ -238,6 +238,17 @@ pub struct AppState {
     pub profile_name: String,
     /// True while linuxmeeter's System strip is the system default output.
     pub take_default_output: bool,
+    /// Apps that are playing sound or have a remembered strip, sorted by name.
+    pub apps: Vec<AppRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRoute {
+    pub name: String,
+    /// The virtual strip this app always plays on; `None` follows the default.
+    pub strip: Option<StripId>,
+    pub playing: bool,
 }
 
 /// One batched meter update, ~30/s. Channel layout: [peakL, peakR, rmsL, rmsR]
@@ -286,6 +297,8 @@ pub enum EngineCommand {
     /// A-buses), for when one gets stuck. Virtual devices stay up, so apps
     /// connected to them are not moved. Devices and settings are unchanged.
     RestartAudio,
+    /// Always play `app` on this virtual strip, or forget it with `None`.
+    SetAppStrip { app: String, strip: Option<StripId> },
     Shutdown,
 }
 
@@ -408,6 +421,7 @@ mod tests {
             }],
             profile_name: "Default".into(),
             take_default_output: true,
+            apps: vec![AppRoute { name: "Firefox".into(), strip: Some(3), playing: true }],
         })
         .expect("serialize");
 
@@ -471,6 +485,7 @@ mod tests {
             EngineCommand::SetDefaultOutput { on: true },
             EngineCommand::SetMetersEnabled { on: false },
             EngineCommand::RestartAudio,
+            EngineCommand::SetAppStrip { app: "Firefox".into(), strip: Some(3) },
             EngineCommand::Shutdown,
         ];
         for cmd in cmds {

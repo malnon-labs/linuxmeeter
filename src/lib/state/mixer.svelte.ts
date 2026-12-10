@@ -4,7 +4,7 @@
  * backend. Continuous controls (fader drags) throttle IPC to one call per
  * animation frame, with a guaranteed final send.
  */
-import type { AppState, BusId, BusState, CompParams, DeviceInfo, EqParams, GateParams, LimiterParams, StripState } from "../types";
+import type { AppRoute, AppState, BusId, BusState, CompParams, DeviceInfo, EqParams, GateParams, LimiterParams, StripState } from "../types";
 import { ipc, type Target } from "../ipc";
 import { ingestFrame } from "./meters";
 
@@ -14,6 +14,7 @@ class MixerStore {
   devices = $state<DeviceInfo[]>([]);
   profileName = $state("Default");
   takeDefaultOutput = $state(false);
+  apps = $state<AppRoute[]>([]);
   ready = $state(false);
   error = $state<string | null>(null);
 
@@ -70,6 +71,7 @@ class MixerStore {
     this.devices = s.devices;
     this.profileName = s.profileName;
     this.takeDefaultOutput = s.takeDefaultOutput;
+    this.apps = s.apps;
   }
 
   #find(t: Target): StripState | BusState | undefined {
@@ -161,6 +163,14 @@ class MixerStore {
     const b = this.bus(bus);
     if (b) b.targetHwKey = hwKey;
     void ipc.setBusTarget(bus, hwKey);
+  }
+
+  /** Always play `name` on a strip, or forget it with null. The backend
+   *  replies with a new snapshot, which drops forgotten apps that are closed. */
+  setAppStrip(name: string, strip: number | null): void {
+    const app = this.apps.find((a) => a.name === name);
+    if (app) app.strip = strip;
+    void ipc.setAppStrip(name, strip);
   }
 
   setDefaultOutput(on: boolean): void {

@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { ipc } from "../lib/ipc";
   import { mixer } from "../lib/state/mixer.svelte";
+  import { ui } from "../lib/state/ui.svelte";
   import { startDragging } from "../lib/window";
   import WindowControls from "./WindowControls.svelte";
 
@@ -63,7 +64,7 @@
     </button>
   </div>
   <div class="tools">
-    <button class="iconbtn" title="Settings">
+    <button class="iconbtn" title="Apps: choose where each app plays" aria-label="Apps" onclick={() => (ui.appsOpen = true)}>
       <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
         <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.25" />
         <path

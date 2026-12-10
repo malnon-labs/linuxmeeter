@@ -13,6 +13,8 @@ pub struct NodeInfo {
     pub name: String,
     pub description: String,
     pub media_class: String,
+    /// `application.name`, or the node name for clients that set none.
+    pub app: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +92,7 @@ pub mod parse {
             serial: props.get("object.serial").and_then(|s| s.parse().ok()).unwrap_or(0),
             description: props.get("node.description").unwrap_or(&name).to_string(),
             media_class: props.get("media.class").unwrap_or("").to_string(),
+            app: props.get("application.name").unwrap_or(&name).to_string(),
             name,
         })
     }
