@@ -87,6 +87,11 @@ fn set_default_output(data: tauri::State<AppData>, on: bool) -> Result<(), Strin
     send(&data, EngineCommand::SetDefaultOutput { on })
 }
 
+#[tauri::command]
+fn restart_audio(data: tauri::State<AppData>) -> Result<(), String> {
+    send(&data, EngineCommand::RestartAudio)
+}
+
 /// Start/stop metering to follow the window: nothing needs meters while there
 /// is none.
 fn set_meters<R: tauri::Runtime, M: Manager<R>>(manager: &M, on: bool) {
@@ -286,6 +291,7 @@ fn main() {
             set_strip_device,
             set_bus_target,
             set_default_output,
+            restart_audio,
             get_autostart,
             set_autostart,
         ])

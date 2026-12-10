@@ -200,6 +200,7 @@ export const mockIpc: Ipc = {
     state.takeDefaultOutput = on;
     return Promise.resolve();
   },
+  restartAudio: () => Promise.resolve(),
   getAutostart: () => Promise.resolve(mockAutostart),
   setAutostart: (on) => {
     mockAutostart = on;

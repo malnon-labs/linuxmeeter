@@ -660,3 +660,62 @@ fn denoised_hardware_strip_loads() {
     rig.settle(600);
     assert!(rig.node_exists("lm.strip.9.out"), "denoised strip did not appear");
 }
+
+/// The restart button: whatever touches a real device is recreated, the virtual
+/// devices apps are connected to are left alone, and routing comes back.
+#[test]
+#[ignore = "requires a PipeWire daemon; run with `make test-audio`"]
+fn restart_audio_reloads_hardware_paths_and_leaves_virtual_devices_up() {
+    use lm_engine::persist::{save_profile, Profile};
+    use lm_protocol::{BusId, EngineCommand};
+    require_private_daemon();
+
+    // The daemon has no microphone, so describe a mixer that has one.
+    let mut mic = strip(1);
+    mic.kind = StripKind::Hardware;
+    mic.hw_key = Some(SINK.into());
+    mic.routes.insert(BusId::A1, true);
+    let mut system = strip(2);
+    system.routes.insert(BusId::A1, true);
+    let a1 = bus_a1();
+    let mut b1 = bus_a1();
+    b1.id = BusId::B1;
+    b1.target_hw_key = None;
+    let profile = Profile {
+        take_default_output: false,
+        strips: vec![mic.clone(), system.clone()],
+        buses: vec![a1.clone(), b1.clone()],
+    };
+    save_profile("Default", &profile).expect("write test profile");
+
+    let rig = Rig::new();
+    let engine = lm_engine::engine::spawn();
+    rig.settle(1500);
+    let serial = |node: String| {
+        let found = rig.state.borrow().model.node_by_name(&node).map(|n| n.serial);
+        found.unwrap_or_else(|| panic!("{node} is missing"))
+    };
+    let reloaded = [mic.out_node(), a1.in_node()];
+    let kept = [system.control_node(), system.out_node(), b1.in_node(), b1.tap_node()];
+    let reloaded_before: Vec<u64> = reloaded.iter().cloned().map(serial).collect();
+    let kept_before: Vec<u64> = kept.iter().cloned().map(serial).collect();
+
+    assert!(engine.cmd_tx.send(EngineCommand::RestartAudio).is_ok(), "engine gone");
+    rig.settle(1500);
+
+    for (node, before) in reloaded.iter().zip(reloaded_before) {
+        assert_ne!(serial(node.clone()), before, "{node} was not reloaded");
+    }
+    for (node, before) in kept.iter().zip(kept_before) {
+        assert_eq!(serial(node.clone()), before, "{node} should have been left alone");
+    }
+    assert_eq!(rig.link_count(&mic.out_node(), &a1.in_node()), 2, "mic route lost");
+    assert_eq!(rig.link_count(&system.out_node(), &a1.in_node()), 2, "system route lost");
+
+    assert!(engine.cmd_tx.send(EngineCommand::Shutdown).is_ok());
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = std::fs::remove_file(
+        std::path::Path::new(&std::env::var("XDG_CONFIG_HOME").expect("test config dir"))
+            .join("linuxmeeter/profiles/Default.toml"),
+    );
+}

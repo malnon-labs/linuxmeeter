@@ -305,6 +305,32 @@ impl Engine {
         self.reconcile();
     }
 
+    /// Reload every module that talks to a real device. Virtual strips and
+    /// B-buses are left running so apps connected to them stay put.
+    fn restart_audio(&mut self) {
+        if !self.built {
+            return;
+        }
+        tracing::info!("restarting audio");
+        let mut hardware = Vec::new();
+        for s in &mut self.app.strips {
+            if s.kind == StripKind::Hardware {
+                s.online = s.hw_key.as_deref().is_some_and(|k| self.model.node_by_name(k).is_some());
+                hardware.push(s.id);
+            }
+        }
+        let outputs: Vec<BusId> =
+            self.app.buses.iter().filter(|b| b.target_hw_key.is_some()).map(|b| b.id).collect();
+        for id in hardware {
+            self.reload_strip(id);
+        }
+        self.pending_bus_reloads.clear(); // they are all reloaded now
+        for id in outputs {
+            self.reload_bus(id);
+        }
+        self.send_state();
+    }
+
     /// Names of every device of `class`, sorted so defaults are stable.
     fn device_names(&self, class: &str) -> Vec<String> {
         let mut names: Vec<String> = self
@@ -569,6 +595,7 @@ impl Engine {
                     self.send_state();
                 }
             }
+            EngineCommand::RestartAudio => self.restart_audio(),
             EngineCommand::Shutdown => unreachable!("handled by caller"),
         }
     }

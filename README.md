@@ -7,6 +7,9 @@ Slapelis. What's changed is listed first; the original README follows.
 
 **Added**
 - A third hardware output (A3)
+- **A restart audio button** (top right) for when a microphone or output gets
+  stuck. It reloads the hardware inputs and outputs without closing the app.
+  Your devices and settings stay as they are, and the virtual devices stay up
 - RNNoise noise suppression on microphone inputs
 - **A resizable window.** The whole mixer shrinks to fit as you resize it.
   The color pad hides when the window is short, and the outputs move under the

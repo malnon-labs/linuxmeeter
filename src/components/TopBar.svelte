@@ -14,6 +14,15 @@
     void ipc.setAutostart(autostart);
   }
 
+  /** The engine takes well under a second; the pause shows the click landed
+   *  and stops a double click from reloading twice. */
+  let restarting = $state(false);
+  function restartAudio() {
+    restarting = true;
+    void ipc.restartAudio();
+    setTimeout(() => (restarting = false), 1500);
+  }
+
   /** Drag only from non-interactive surface (buttons stop propagation naturally
    *  because we check the event target). */
   function onpointerdown(e: PointerEvent) {
@@ -53,16 +62,30 @@
       AUTOSTART
     </button>
   </div>
-  <button class="iconbtn" title="Settings">
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-      <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.25" />
-      <path
-        d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"
-        stroke="currentColor"
-        stroke-width="1.25"
-      />
-    </svg>
-  </button>
+  <div class="tools">
+    <button class="iconbtn" title="Settings">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+        <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.25" />
+        <path
+          d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"
+          stroke="currentColor"
+          stroke-width="1.25"
+        />
+      </svg>
+    </button>
+    <button
+      class="iconbtn restart"
+      class:spinning={restarting}
+      title="Restart audio (use if a mic or output gets stuck). Devices and settings stay as they are."
+      aria-label="Restart audio"
+      disabled={restarting}
+      onclick={restartAudio}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+        <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M12.5 1.5v3h-3" stroke="currentColor" stroke-width="1.4" />
+      </svg>
+    </button>
+  </div>
   <WindowControls />
 </header>
 
@@ -150,6 +173,19 @@
   .iconbtn:hover {
     background: var(--bg-4);
     color: var(--text-1);
+  }
+  .tools {
+    display: flex;
+    gap: 2px;
+  }
+  .restart.spinning svg {
+    color: var(--accent);
+    animation: spin 0.75s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   @media (max-width: 680px) {
     .topbar {

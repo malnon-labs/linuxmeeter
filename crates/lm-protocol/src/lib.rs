@@ -282,6 +282,10 @@ pub enum EngineCommand {
     /// Turning it off also publishes a fresh state snapshot. Audio is
     /// unaffected either way.
     SetMetersEnabled { on: bool },
+    /// Reload everything that talks to a real device (hardware strips and
+    /// A-buses), for when one gets stuck. Virtual devices stay up, so apps
+    /// connected to them are not moved. Devices and settings are unchanged.
+    RestartAudio,
     Shutdown,
 }
 
@@ -466,6 +470,7 @@ mod tests {
             EngineCommand::SetEqParams { strip: 2, params: EqParams::default() },
             EngineCommand::SetDefaultOutput { on: true },
             EngineCommand::SetMetersEnabled { on: false },
+            EngineCommand::RestartAudio,
             EngineCommand::Shutdown,
         ];
         for cmd in cmds {
