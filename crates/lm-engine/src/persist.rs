@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use lm_protocol::{BusState, StripKind, StripState};
+use lm_protocol::{BusId, BusState, LimiterParams, StripKind, StripState};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +77,7 @@ pub fn save_profile(name: &str, profile: &Profile) -> io::Result<()> {
 fn sanitize(p: &mut Profile) {
     for s in &mut p.strips {
         s.solo = false;
+        s.denoise.get_or_insert(s.kind == StripKind::Hardware);
         // `online` is recomputed against the live registry at build time.
         s.online = s.kind == StripKind::Virtual;
         // Migrate pre-color-pad profiles (4 bands) to 8 bands.
@@ -87,6 +88,30 @@ fn sanitize(p: &mut Profile) {
     }
     for b in &mut p.buses {
         b.online = true;
+    }
+    // Migrate pre-A3 profiles: add a third hardware bus, starting on A1's
+    // device with nothing routed to it, plus its route flags.
+    if !p.buses.iter().any(|b| b.id == BusId::A3) {
+        let at = p.buses.iter().position(|b| b.id > BusId::A3).unwrap_or(p.buses.len());
+        let target = p.buses.iter().find(|b| b.id == BusId::A1).and_then(|b| b.target_hw_key.clone());
+        p.buses.insert(
+            at,
+            BusState {
+                id: BusId::A3,
+                label: "Device 3".into(),
+                // Never `None`: that is what marks a virtual (B) bus.
+                target_hw_key: Some(target.unwrap_or_default()),
+                online: true,
+                gain_db: 0.0,
+                mute: false,
+                limiter: LimiterParams::default(),
+            },
+        );
+    }
+    for s in &mut p.strips {
+        for id in BusId::ALL {
+            s.routes.entry(id).or_insert(false);
+        }
     }
 }
 
@@ -123,6 +148,7 @@ mod tests {
             gate: GateParams::default(),
             comp: Default::default(),
             eq: EqParams::default(),
+            denoise: None,
         }
     }
 
@@ -289,5 +315,35 @@ releaseMs = 50.0
         // Uses whatever the environment says; assert the shape, not the value.
         let dir = config_dir();
         assert!(dir.ends_with("linuxmeeter"), "got {}", dir.display());
+    }
+
+    #[test]
+    fn pre_a3_profile_gains_a_third_device_bus_and_route_flags() {
+        let mut s = strip(1, StripKind::Virtual);
+        s.routes.remove(&BusId::A3);
+        let mut p = profile(vec![s]);
+        sanitize(&mut p);
+        assert_eq!(p.buses.iter().map(|b| b.id).collect::<Vec<_>>(), [BusId::A1, BusId::A3]);
+        let a3 = &p.buses[1];
+        assert_eq!(a3.label, "Device 3");
+        assert_eq!(a3.target_hw_key, p.buses[0].target_hw_key, "starts on A1's device");
+        assert_eq!(p.strips[0].routes[&BusId::A3], false, "unrouted, so nothing doubles");
+    }
+
+    #[test]
+    fn profiles_without_a_denoise_flag_denoise_hardware_strips_only() {
+        let mut p = profile(vec![strip(1, StripKind::Hardware), strip(2, StripKind::Virtual)]);
+        sanitize(&mut p);
+        assert_eq!(p.strips[0].denoise, Some(true));
+        assert_eq!(p.strips[1].denoise, Some(false));
+    }
+
+    #[test]
+    fn a_saved_denoise_choice_is_kept() {
+        let mut s = strip(1, StripKind::Hardware);
+        s.denoise = Some(false);
+        let mut p = profile(vec![s]);
+        sanitize(&mut p);
+        assert_eq!(p.strips[0].denoise, Some(false));
     }
 }

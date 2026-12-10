@@ -23,7 +23,7 @@ use pipewire::node::Node;
 use pipewire::proxy::Listener as ProxyListener;
 use pipewire::types::ObjectType;
 
-use crate::filterchain::{bus_args, hardware_strip_args, virtual_strip_args, LoadedModule};
+use crate::filterchain::{bus_args, hardware_strip_args, rnnoise_plugin, virtual_strip_args, LoadedModule};
 use crate::links::LinkManager;
 use crate::meter::MeterTap;
 use crate::params;
@@ -69,6 +69,9 @@ struct Engine {
     default_source: Option<String>,
     built: bool,
     dirty: bool,
+    /// Output buses whose hardware target appeared after the bus was built.
+    /// Reloaded from a timer, because the bus's playback stream never re-targets on its own.
+    pending_bus_reloads: Vec<BusId>,
     seq: u32,
     /// Whether the 30 Hz drain emits. Off while the window is hidden.
     meters_on: bool,
@@ -104,10 +107,7 @@ impl Engine {
             .model
             .nodes
             .values()
-            .filter(|n| {
-                (n.media_class == "Audio/Sink" || n.media_class == "Audio/Source")
-                    && (n.name.starts_with("alsa_") || n.name.starts_with("bluez_"))
-            })
+            .filter(|n| is_device(&n.media_class, &n.name))
             .map(|n| DeviceInfo {
                 node_name: n.name.clone(),
                 description: n.description.clone(),
@@ -146,19 +146,13 @@ impl Engine {
         let default_sink = self
             .default_sink
             .clone()
-            .or_else(|| self.first_node("Audio/Sink"));
+            .or_else(|| self.device_names("Audio/Sink").into_iter().next());
         let Some(default_sink) = default_sink else {
             tracing::warn!("no audio sink found yet; deferring graph build");
             return;
         };
-        let default_source = self.default_source.clone().or_else(|| self.first_node("Audio/Source"));
-        let second_sink = self
-            .model
-            .nodes
-            .values()
-            .filter(|n| n.media_class == "Audio/Sink" && n.name.starts_with("alsa_output") && n.name != default_sink)
-            .map(|n| n.name.clone())
-            .next();
+        let default_source = self.default_source.clone().or_else(|| self.device_names("Audio/Source").into_iter().next());
+        let [first, second, third] = output_targets(&default_sink, &self.device_names("Audio/Sink"));
 
         // Default mixer: safe routes only (mic never feeds speakers by default).
         let mut strips = Vec::new();
@@ -177,6 +171,7 @@ impl Engine {
                 gate: GateParams::default(),
                 comp: CompParams::default(),
                 eq: EqParams::default(),
+                denoise: Some(true),
             });
             next_id += 1;
         }
@@ -194,12 +189,14 @@ impl Engine {
                 gate: GateParams::default(),
                 comp: CompParams::default(),
                 eq: EqParams::default(),
+                denoise: Some(false),
             });
             next_id += 1;
         }
         let buses = vec![
-            bus(BusId::A1, "Speakers", Some(default_sink.clone())),
-            bus(BusId::A2, "Headphones", Some(second_sink.unwrap_or(default_sink))),
+            bus(BusId::A1, "Device 1", Some(first)),
+            bus(BusId::A2, "Device 2", Some(second)),
+            bus(BusId::A3, "Device 3", Some(third)),
             bus(BusId::B1, "Stream Mic", None),
             bus(BusId::B2, "Aux", None),
         ];
@@ -262,7 +259,10 @@ impl Engine {
 
     fn load_strip_module(&mut self, strip: &StripState) {
         let args = match (&strip.kind, &strip.hw_key) {
-            (StripKind::Hardware, Some(hw)) => hardware_strip_args(&strip.node_base(), &strip.label, hw),
+            (StripKind::Hardware, Some(hw)) => {
+                let denoiser = strip.denoise.unwrap_or(false).then(rnnoise_plugin).flatten();
+                hardware_strip_args(&strip.node_base(), &strip.label, hw, denoiser.as_deref())
+            }
             _ => virtual_strip_args(&strip.node_base(), &strip.label, false),
         };
         match LoadedModule::load(&self.context, "libpipewire-module-filter-chain", &args) {
@@ -304,13 +304,17 @@ impl Engine {
         self.reconcile();
     }
 
-    fn first_node(&self, class: &str) -> Option<String> {
-        self.model
+    /// Names of every device of `class`, sorted so defaults are stable.
+    fn device_names(&self, class: &str) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .model
             .nodes
             .values()
-            .filter(|n| n.media_class == class && n.name.starts_with("alsa_"))
+            .filter(|n| n.media_class == class && is_device(&n.media_class, &n.name))
             .map(|n| n.name.clone())
-            .next()
+            .collect();
+        names.sort();
+        names
     }
 
     fn reconcile(&mut self) {
@@ -612,6 +616,20 @@ impl Engine {
     }
 }
 
+/// Anything apps can play to or record from, except our own nodes.
+fn is_device(media_class: &str, name: &str) -> bool {
+    (media_class == "Audio/Sink" || media_class == "Audio/Source") && !name.starts_with("lm.")
+}
+
+/// Devices for the three output buses of a fresh profile: the default sink,
+/// then other sinks, repeating the default when there are not enough.
+fn output_targets(default: &str, sinks: &[String]) -> [String; 3] {
+    let mut others = sinks.iter().filter(|s| *s != default).cloned();
+    let second = others.next().unwrap_or_else(|| default.to_string());
+    let third = others.next().unwrap_or_else(|| default.to_string());
+    [default.to_string(), second, third]
+}
+
 fn routes(on: &[BusId]) -> std::collections::BTreeMap<BusId, bool> {
     BusId::ALL.iter().map(|b| (*b, on.contains(b))).collect()
 }
@@ -656,6 +674,7 @@ fn run(
         default_source: None,
         built: false,
         dirty: false,
+        pending_bus_reloads: Vec::new(),
         seq: 0,
         meters_on: true,
     }));
@@ -690,6 +709,23 @@ fn run(
                             if s.hw_key.as_deref() == Some(name.as_str()) && !s.online {
                                 s.online = true;
                                 changed = true;
+                            }
+                        }
+                        // An output bus's target sink (headset, VR streamer) was
+                        // (re)created. The bus's stream gave up on it when it vanished,
+                        // so rebuild the bus; node names stay stable, links follow.
+                        if e.built && is_device && !name.starts_with("lm.") {
+                            let ids: Vec<BusId> = e
+                                .app
+                                .buses
+                                .iter()
+                                .filter(|b| b.target_hw_key.as_deref() == Some(name.as_str()))
+                                .map(|b| b.id)
+                                .collect();
+                            for id in ids {
+                                if !e.pending_bus_reloads.contains(&id) {
+                                    e.pending_bus_reloads.push(id);
+                                }
                             }
                         }
                         if e.built && (is_device || changed) {
@@ -815,6 +851,24 @@ fn run(
         .update_timer(Some(Duration::from_millis(33)), Some(Duration::from_millis(33)))
         .into_result()?;
 
+    // Rebuild output buses whose target sink reappeared (debounced so the sink's ports exist).
+    let bus_reload_timer = {
+        let engine = engine.clone();
+        mainloop.loop_().add_timer(move |_| {
+            let mut e = engine.borrow_mut();
+            if !e.built || e.pending_bus_reloads.is_empty() {
+                return;
+            }
+            for id in std::mem::take(&mut e.pending_bus_reloads) {
+                tracing::info!("bus {id:?}: target sink reappeared, reloading");
+                e.reload_bus(id);
+            }
+        })
+    };
+    bus_reload_timer
+        .update_timer(Some(Duration::from_millis(750)), Some(Duration::from_millis(750)))
+        .into_result()?;
+
     // Debounced profile auto-save.
     let save_timer = {
         let engine = engine.clone();
@@ -842,4 +896,32 @@ fn parse_default_name(value: &str) -> Option<String> {
         .get("name")?
         .as_str()
         .map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_sink_or_source_but_our_own_is_a_device() {
+        assert!(is_device("Audio/Sink", "alsa_output.usb-foo"));
+        assert!(is_device("Audio/Sink", "some.virtual.sink"));
+        assert!(is_device("Audio/Source", "bluez_input.aa"));
+        assert!(!is_device("Audio/Sink", "lm.strip.2"));
+        assert!(!is_device("Stream/Output/Audio", "firefox"));
+    }
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn output_buses_take_the_default_sink_then_the_other_sinks() {
+        assert_eq!(output_targets("b", &names(&["a", "b", "c", "d"])), ["b", "a", "c"]);
+    }
+
+    #[test]
+    fn output_buses_fall_back_to_the_default_sink_when_devices_run_out() {
+        assert_eq!(output_targets("a", &names(&["a", "b"])), ["a", "b", "a"]);
+    }
 }

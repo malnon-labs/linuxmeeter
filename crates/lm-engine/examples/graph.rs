@@ -149,7 +149,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                 if let Some(src) = hw_source {
                     tracing::info!("hardware strip capturing from {src}");
-                    let hw = load(&hardware_strip_args("lm.strip.hw1", "LM Mic", &src)).expect("hw strip");
+                    let hw = load(&hardware_strip_args("lm.strip.hw1", "LM Mic", &src, None)).expect("hw strip");
                     a.modules.push(hw);
                     a.links.set_route("lm.strip.hw1.out", B1_IN, true);
                 }

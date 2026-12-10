@@ -5,6 +5,7 @@
 //! `pw-dump` must show zero `lm.*` nodes after exit.
 
 use std::ffi::CString;
+use std::path::PathBuf;
 use std::ptr::NonNull;
 
 use pipewire::context::ContextRc;
@@ -25,7 +26,24 @@ pub enum ModuleError {
 /// clone of the context here guarantees that ordering.
 pub struct LoadedModule {
     ptr: NonNull<pipewire::sys::pw_impl_module>,
+    /// Boxed so the listener hook and the destroy flag keep a stable address.
+    state: Box<ModuleState>,
     _context: ContextRc,
+}
+
+/// Tracks whether PipeWire already destroyed the module on its own (a
+/// filter-chain whose playback target vanished, e.g. a streaming sink whose
+/// server stops, unloads itself). Destroying it again is a double free.
+struct ModuleState {
+    alive: std::sync::atomic::AtomicBool,
+    hook: pipewire::spa::sys::spa_hook,
+    events: pipewire::sys::pw_impl_module_events,
+}
+
+unsafe extern "C" fn on_module_destroy(data: *mut std::ffi::c_void) {
+    // SAFETY: `data` is the `ModuleState` we registered; it outlives the hook.
+    let state = unsafe { &*(data as *const ModuleState) };
+    state.alive.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 impl LoadedModule {
@@ -42,17 +60,41 @@ impl LoadedModule {
                 std::ptr::null_mut(),
             )
         };
-        match NonNull::new(ptr) {
-            Some(ptr) => Ok(Self { ptr, _context: context.clone() }),
-            None => Err(ModuleError::LoadFailed(std::io::Error::last_os_error())),
+        let Some(ptr) = NonNull::new(ptr) else {
+            return Err(ModuleError::LoadFailed(std::io::Error::last_os_error()));
+        };
+        // SAFETY: both structs are plain C data where all-zero is valid.
+        let mut state = Box::new(ModuleState {
+            alive: std::sync::atomic::AtomicBool::new(true),
+            hook: unsafe { std::mem::zeroed() },
+            events: unsafe { std::mem::zeroed() },
+        });
+        state.events.version = pipewire::sys::PW_VERSION_IMPL_MODULE_EVENTS;
+        state.events.destroy = Some(on_module_destroy);
+        let state_ptr: *mut ModuleState = &mut *state;
+        // SAFETY: the hook and events live in the boxed state, which outlives the
+        // module's listener list: the module cleans the hook itself when destroyed,
+        // and Drop destroys the module before the box is freed.
+        unsafe {
+            pipewire::sys::pw_impl_module_add_listener(
+                ptr.as_ptr(),
+                &mut (*state_ptr).hook,
+                &(*state_ptr).events,
+                state_ptr as *mut std::ffi::c_void,
+            );
         }
+        Ok(Self { ptr, state, _context: context.clone() })
     }
 }
 
 impl Drop for LoadedModule {
     fn drop(&mut self) {
+        if !self.state.alive.load(std::sync::atomic::Ordering::SeqCst) {
+            // PipeWire already destroyed it (and cleaned our hook).
+            return;
+        }
         // SAFETY: ptr came from pw_context_load_module and the context is
-        // still alive (we hold an Rc on it).
+        // still alive (we hold an Rc on it); the module has not been destroyed.
         unsafe { pipewire::sys::pw_impl_module_destroy(self.ptr.as_ptr()) };
     }
 }
@@ -61,6 +103,29 @@ const LV2_GATE: &str = "http://lsp-plug.in/plugins/lv2/gate_stereo";
 const LV2_COMP: &str = "http://lsp-plug.in/plugins/lv2/compressor_stereo";
 const LV2_EQ: &str = "http://lsp-plug.in/plugins/lv2/para_equalizer_x8_stereo";
 const LV2_LIMITER: &str = "http://lsp-plug.in/plugins/lv2/limiter_stereo";
+
+const RNNOISE_FILE: &str = "librnnoise_ladspa.so";
+
+/// First of `dirs` that contains `file`.
+fn find_plugin(file: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    dirs.into_iter().map(|d| d.join(file)).find(|p| p.is_file())
+}
+
+/// The installed RNNoise LADSPA plugin: `$LADSPA_PATH`, then `~/.ladspa`,
+/// then the system directories. `None` leaves the strip without a denoiser
+/// rather than failing to load it.
+pub fn rnnoise_plugin() -> Option<String> {
+    let from_env = std::env::var_os("LADSPA_PATH");
+    let from_env = from_env.iter().flat_map(std::env::split_paths);
+    let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".ladspa"));
+    let system = ["/usr/local/lib64/ladspa", "/usr/local/lib/ladspa", "/usr/lib64/ladspa", "/usr/lib/ladspa"]
+        .map(PathBuf::from);
+    let found = find_plugin(RNNOISE_FILE, from_env.chain(home).chain(system));
+    if found.is_none() {
+        tracing::warn!("{RNNOISE_FILE} not found; noise suppression is off");
+    }
+    found.map(|p| p.to_string_lossy().into_owned())
+}
 
 /// Module args for a virtual input strip: an `Audio/Sink` other apps play
 /// into, processed through gate → comp → EQ.
@@ -117,29 +182,78 @@ pub fn virtual_strip_args(sink_name: &str, label: &str, autoconnect_output: bool
 /// Module args for a hardware input strip: captures from an existing source
 /// node (`hw_target` = its `node.name`), processed through the same
 /// gate → comp → EQ graph. Output appears as `<strip_name>.out`.
-pub fn hardware_strip_args(strip_name: &str, label: &str, hw_target: &str) -> String {
+///
+/// `denoiser` is the path of the RNNoise plugin; when given it runs first, on
+/// the left capture channel, and feeds both sides of the gate.
+pub fn hardware_strip_args(strip_name: &str, label: &str, hw_target: &str, denoiser: Option<&str>) -> String {
+    let nodes = if let Some(plugin) = denoiser {
+        json!([
+            {
+                "type": "ladspa",
+                "name": "rnnoise",
+                "plugin": plugin,
+                // Mono: the mic is mono and captured as duplicated stereo, so a
+                // stereo instance would denoise the same signal twice.
+                "label": "noise_suppressor_mono",
+                "control": {
+                    "VAD Threshold (%)": 10.0,
+                    "VAD Grace Period (ms)": 200.0,
+                    "Retroactive VAD Grace (ms)": 0.0,
+                },
+            },
+            { "type": "lv2", "name": "gate", "plugin": LV2_GATE },
+            { "type": "lv2", "name": "comp", "plugin": LV2_COMP },
+            { "type": "lv2", "name": "eq", "plugin": LV2_EQ },
+        ])
+    } else {
+        json!([
+            { "type": "lv2", "name": "gate", "plugin": LV2_GATE },
+            { "type": "lv2", "name": "comp", "plugin": LV2_COMP },
+            { "type": "lv2", "name": "eq", "plugin": LV2_EQ },
+        ])
+    };
+
+    let links = if denoiser.is_some() {
+        json!([
+            { "output": "rnnoise:Output", "input": "gate:in_l" },
+            { "output": "rnnoise:Output", "input": "gate:in_r" },
+            { "output": "gate:out_l", "input": "comp:in_l" },
+            { "output": "gate:out_r", "input": "comp:in_r" },
+            { "output": "comp:out_l", "input": "eq:in_l" },
+            { "output": "comp:out_r", "input": "eq:in_r" },
+        ])
+    } else {
+        json!([
+            { "output": "gate:out_l", "input": "comp:in_l" },
+            { "output": "gate:out_r", "input": "comp:in_r" },
+            { "output": "comp:out_l", "input": "eq:in_l" },
+            { "output": "comp:out_r", "input": "eq:in_r" },
+        ])
+    };
+
+    let inputs = if denoiser.is_some() {
+        // Right capture channel is a copy of the left; drop it.
+        json!([ "rnnoise:Input", null ])
+    } else {
+        json!([ "gate:in_l", "gate:in_r" ])
+    };
+
     json!({
         "node.description": label,
         "media.name": label,
         "filter.graph": {
-            "nodes": [
-                { "type": "lv2", "name": "gate", "plugin": LV2_GATE },
-                { "type": "lv2", "name": "comp", "plugin": LV2_COMP },
-                { "type": "lv2", "name": "eq",   "plugin": LV2_EQ },
-            ],
-            "links": [
-                { "output": "gate:out_l", "input": "comp:in_l" },
-                { "output": "gate:out_r", "input": "comp:in_r" },
-                { "output": "comp:out_l", "input": "eq:in_l" },
-                { "output": "comp:out_r", "input": "eq:in_r" },
-            ],
-            "inputs":  [ "gate:in_l", "gate:in_r" ],
+            "nodes": nodes,
+            "links": links,
+            "inputs": inputs,
             "outputs": [ "eq:out_l", "eq:out_r" ],
         },
         "capture.props": {
             "node.name": format!("{strip_name}.cap"),
             "node.description": format!("{label} (capture)"),
             "target.object": hw_target,
+            "audio.channels": 2,
+            "audio.position": [ "FL", "FR" ],
+            "stream.dont-remix": false,
             "stream.capture.sink": false,
             "node.dont-reconnect": true,
             "node.virtual": true,
@@ -157,7 +271,6 @@ pub fn hardware_strip_args(strip_name: &str, label: &str, hw_target: &str) -> St
     })
     .to_string()
 }
-
 /// Module args for an output bus.
 ///
 /// `hw_target` = Some(node.name of a hardware sink) makes an A-bus whose
@@ -170,6 +283,9 @@ pub fn bus_args(bus_name: &str, label: &str, hw_target: Option<&str>) -> String 
             "node.description": format!("{label} (out)"),
             "target.object": target,
             "node.dont-reconnect": true,
+            // Target missing (device off or unplugged): stay unlinked
+            // instead of falling back to the default sink, which is a strip.
+            "node.dont-fallback": true,
             "node.virtual": true,
             "state.restore-props": false,
         }),
@@ -223,7 +339,7 @@ mod tests {
         vec![
             ("virtual strip", virtual_strip_args("lm.strip.1", "System", false)),
             ("virtual strip autoconnected", virtual_strip_args("lm.strip.1", "System", true)),
-            ("hardware strip", hardware_strip_args("lm.strip.2", "Mic", "alsa_input.usb-foo")),
+            ("hardware strip", hardware_strip_args("lm.strip.2", "Mic", "alsa_input.usb-foo", None)),
             ("A bus", bus_args("lm.bus.a1", "Speakers", Some("alsa_output.usb-foo"))),
             ("B bus", bus_args("lm.bus.b1", "Stream Mic", None)),
         ]
@@ -272,7 +388,7 @@ mod tests {
 
     #[test]
     fn hardware_strip_captures_from_its_target() {
-        let v = parse(&hardware_strip_args("lm.strip.1", "Mic", "alsa_input.usb-zoom"));
+        let v = parse(&hardware_strip_args("lm.strip.1", "Mic", "alsa_input.usb-zoom", None));
         assert_eq!(v["capture.props"]["node.name"], "lm.strip.1.cap");
         assert_eq!(v["capture.props"]["target.object"], "alsa_input.usb-zoom");
         assert_eq!(v["capture.props"]["stream.capture.sink"], Value::Bool(false), "capture the source, not its monitor");
@@ -285,7 +401,7 @@ mod tests {
     fn strip_outputs_do_not_autoconnect() {
         for args in [
             virtual_strip_args("lm.strip.1", "System", false),
-            hardware_strip_args("lm.strip.2", "Mic", "alsa_input.usb-foo"),
+            hardware_strip_args("lm.strip.2", "Mic", "alsa_input.usb-foo", None),
         ] {
             let v = parse(&args);
             assert_eq!(v["playback.props"]["node.autoconnect"], Value::Bool(false));
@@ -331,6 +447,35 @@ mod tests {
         // are the contract between filterchain.rs and engine.rs.
         assert_eq!(v["filter.graph"]["inputs"][0], "gate:in_l");
         assert_eq!(v["filter.graph"]["outputs"][0], "eq:out_l");
+    }
+
+    #[test]
+    fn denoiser_leads_the_chain_whatever_the_strip_is_called() {
+        let v = parse(&hardware_strip_args("lm.strip.1", "Anything", "src", Some("/x/librnnoise_ladspa.so")));
+        assert_eq!(v["filter.graph"]["nodes"][0]["name"], "rnnoise");
+        assert_eq!(v["filter.graph"]["nodes"][0]["plugin"], "/x/librnnoise_ladspa.so");
+        assert_eq!(v["filter.graph"]["inputs"][0], "rnnoise:Input");
+    }
+
+    #[test]
+    fn no_denoiser_unless_asked_even_for_a_strip_called_mic() {
+        let v = parse(&hardware_strip_args("lm.strip.1", "Mic", "src", None));
+        assert_eq!(v["filter.graph"]["nodes"][0]["name"], "gate");
+        assert_eq!(v["filter.graph"]["inputs"][0], "gate:in_l");
+    }
+
+    #[test]
+    fn plugin_is_found_in_the_first_directory_that_has_it() {
+        let root = std::env::temp_dir().join(format!("lm-ladspa-{}", std::process::id()));
+        let (empty, full) = (root.join("empty"), root.join("full"));
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::create_dir_all(&full).unwrap();
+        std::fs::write(full.join(RNNOISE_FILE), b"").unwrap();
+        let found = find_plugin(RNNOISE_FILE, [empty.clone(), full.clone()]);
+        let missing = find_plugin(RNNOISE_FILE, [empty]);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, Some(full.join(RNNOISE_FILE)));
+        assert_eq!(missing, None);
     }
 
     #[test]

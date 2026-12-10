@@ -338,6 +338,7 @@ impl Tone {
 
 fn strip(id: u32) -> StripState {
     let mut s = StripState {
+        denoise: None,
         id,
         kind: StripKind::Virtual,
         label: format!("Test Strip {id}"),

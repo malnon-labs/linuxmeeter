@@ -9,12 +9,13 @@ use std::collections::BTreeMap;
 pub enum BusId {
     A1,
     A2,
+    A3,
     B1,
     B2,
 }
 
 impl BusId {
-    pub const ALL: [BusId; 4] = [BusId::A1, BusId::A2, BusId::B1, BusId::B2];
+    pub const ALL: [BusId; 5] = [BusId::A1, BusId::A2, BusId::A3, BusId::B1, BusId::B2];
 
     /// Lowercase node-name fragment: `lm.bus.a1`.
     pub fn node_base(&self) -> String {
@@ -159,6 +160,10 @@ pub struct StripState {
     /// `default` so profiles written before the EQ existed still load.
     #[serde(default)]
     pub eq: EqParams,
+    /// RNNoise noise suppression (hardware strips only). `None` in profiles
+    /// saved before the flag existed; filled in on load.
+    #[serde(default)]
+    pub denoise: Option<bool>,
 }
 
 impl StripState {
@@ -305,6 +310,7 @@ mod tests {
             gate: GateParams::default(),
             comp: CompParams::default(),
             eq: EqParams::default(),
+            denoise: None,
         }
     }
 
@@ -513,8 +519,8 @@ mod tests {
     }
 
     #[test]
-    fn bus_ids_cover_two_hardware_and_two_virtual() {
-        assert_eq!(BusId::ALL.len(), 4);
-        assert_eq!(BusId::ALL, [BusId::A1, BusId::A2, BusId::B1, BusId::B2]);
+    fn bus_ids_cover_three_hardware_and_two_virtual() {
+        assert_eq!(BusId::ALL.len(), 5);
+        assert_eq!(BusId::ALL, [BusId::A1, BusId::A2, BusId::A3, BusId::B1, BusId::B2]);
     }
 }

@@ -1,7 +1,7 @@
 /** Mirrors crates/lm-protocol (serde-renamed to camelCase at the IPC boundary). */
 
-export type BusId = "A1" | "A2" | "B1" | "B2";
-export const BUS_IDS: BusId[] = ["A1", "A2", "B1", "B2"];
+export type BusId = "A1" | "A2" | "A3" | "B1" | "B2";
+export const BUS_IDS: BusId[] = ["A1", "A2", "A3", "B1", "B2"];
 
 export type StripKind = "virtual" | "hardware";
 
@@ -56,6 +56,8 @@ export interface StripState {
   gate: GateParams;
   comp: CompParams;
   eq: EqParams;
+  /** RNNoise on this strip; absent or null means unset. */
+  denoise?: boolean | null;
 }
 
 export interface BusState {
