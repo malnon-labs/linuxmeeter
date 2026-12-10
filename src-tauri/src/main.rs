@@ -118,7 +118,7 @@ fn show_mixer(app: &tauri::AppHandle) -> tauri::Result<()> {
 
 fn remember_size(window: &tauri::Window) {
     // A maximized size would reopen as a huge floating window.
-    if window.is_maximized().unwrap_or(false) {
+    if window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
         return;
     }
     if let (Ok(size), Ok(scale)) = (window.inner_size(), window.scale_factor()) {
@@ -169,16 +169,33 @@ fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// At login the desktop's tray may not be up yet; give it ten seconds.
-fn build_tray_when_ready(app: &tauri::AppHandle) -> bool {
-    for attempt in 1..=20 {
-        match build_tray(app) {
-            Ok(()) => return true,
-            Err(e) if attempt == 20 => tracing::warn!("no tray icon: {e}"),
-            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+/// At login the desktop's tray may not be up yet, so keep trying without
+/// blocking the UI. A mixer started minimized opens its window if there is
+/// still no tray after ten seconds, and gets the icon whenever one appears.
+fn wait_for_tray(app: tauri::AppHandle, minimized: bool) {
+    std::thread::spawn(move || {
+        for attempt in 1.. {
+            std::thread::sleep(Duration::from_millis(if attempt <= 20 { 500 } else { 5000 }));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let handle = app.clone();
+            let queued = app.run_on_main_thread(move || {
+                let _ = tx.send(build_tray(&handle).map_err(|e| e.to_string()));
+            });
+            match (queued, rx.recv()) {
+                (Ok(()), Ok(Ok(()))) => return,
+                (Ok(()), Ok(Err(e))) => {
+                    if attempt == 20 {
+                        tracing::warn!("no tray icon yet: {e}");
+                        if minimized {
+                            let handle = app.clone();
+                            let _ = app.run_on_main_thread(move || open_mixer(&handle));
+                        }
+                    }
+                }
+                _ => return, // the app is shutting down
+            }
         }
-    }
-    false
+    });
 }
 
 fn open_mixer(app: &tauri::AppHandle) {
@@ -277,11 +294,11 @@ fn main() {
                 })
                 .expect("spawn event pump");
 
-            // Without a tray nothing could bring a closed window back, so
-            // open it even when asked to start minimized.
-            let has_tray = build_tray_when_ready(app.handle());
-
-            if has_tray && std::env::args().any(|a| a == "--minimized") {
+            let minimized = std::env::args().any(|a| a == "--minimized");
+            if build_tray(app.handle()).is_err() {
+                wait_for_tray(app.handle().clone(), minimized);
+            }
+            if minimized {
                 set_meters(app, false);
             } else {
                 show_mixer(app.handle())?;

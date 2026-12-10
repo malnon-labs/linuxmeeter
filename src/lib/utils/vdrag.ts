@@ -20,6 +20,11 @@ export interface VDragOptions {
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
+/** Whether a container has more content than it shows. */
+export function canScroll(box: { scrollHeight: number; clientHeight: number } | null): boolean {
+  return !!box && box.scrollHeight > box.clientHeight;
+}
+
 export function vdrag(el: HTMLElement, opts: VDragOptions): { destroy(): void } {
   let dragging = false;
   let startVal = 0;
@@ -68,6 +73,9 @@ export function vdrag(el: HTMLElement, opts: VDragOptions): { destroy(): void } 
   const dbl = () => opts.set(clamp01(opts.reset()));
 
   const wheel = (e: WheelEvent) => {
+    // When the mixer needs scrolling, the wheel scrolls it: passing over a
+    // fader on the way must not change a live volume.
+    if (canScroll(el.closest(".rack"))) return;
     e.preventDefault();
     const dir = e.deltaY < 0 ? 1 : -1;
     const step = e.shiftKey ? opts.wheelStep / 5 : opts.wheelStep;
