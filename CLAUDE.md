@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A VoiceMeeter-style virtual audio mixer for Linux: Tauri 2 shell + Svelte 5 frontend +
 a Rust PipeWire engine. Input strips (hardware capture or virtual sinks apps play into)
-run gate → comp → EQ, feed a routing matrix, and land on four buses (A1/A2 → hardware
+run gate → comp → EQ, feed a routing matrix, and land on five buses (A1/A2/A3 → hardware
 sinks, B1/B2 → virtual microphones). DSP is the LSP LV2 plugins hosted inside
 `libpipewire-module-filter-chain`.
 
@@ -177,12 +177,12 @@ re-attacks the next, flickering forever and never letting the loop settle.
 Anything that clears a canvas outside the loop (backing-store resize, coming back from
 off-screen) owes a `markDirty(key)` — the loop will not repaint it otherwise.
 
-Symmetrically on the backend: `EngineCommand::SetMetersEnabled` gates the 30 Hz drain,
-and `src-tauri/src/main.rs` turns it off whenever the window is hidden. Every emitted
-frame costs a `webkit_web_view_run_javascript` (Tauri emits events by compiling a fresh
-script string), so a mixer parked in the tray should not be producing them. Audio is
-unaffected either way — the taps keep accumulating, which is why re-enabling drains and
-discards first rather than opening on a stale latched peak.
+Symmetrically on the backend: closing the window destroys it, ends WebKit's web process
+(it would otherwise linger, and a second one would start next time) and sends
+`SetMetersEnabled { on: false }`, which pauses the taps and the 30 Hz drain. It also
+publishes a fresh `State`, because the next window is built from the cached snapshot and
+gain/DSP changes emit none. Re-enabling drains and discards first rather than opening on
+a stale latched peak. Audio is unaffected either way.
 
 ### Frontend state
 

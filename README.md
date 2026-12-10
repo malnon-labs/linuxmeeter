@@ -21,9 +21,14 @@ OBS, or any recorder can use.
 
   ![Dynamics panel](docs/screenshot-dyn.png)
 
-- **Output buses** — A1/A2 to hardware devices, B1/B2 as **virtual
+- **Output buses** — A1/A2/A3 to hardware devices, B1/B2 as **virtual
   microphones** (post-limiter) selectable in any app
-- **Routing matrix** — A1/A2/B1/B2 toggles per strip, applied as live
+- **Noise suppression** — hardware strips run RNNoise when
+  `librnnoise_ladspa.so` is installed (`~/.ladspa` or the system LADSPA
+  directories); set `denoise = false` on a strip in the profile to skip it
+- **Light in the tray** — closing the window unloads the web engine and
+  pauses metering
+- **Routing matrix** — A1/A2/A3/B1/B2 toggles per strip, applied as live
   PipeWire links; mute/solo; peak/RMS metering with clip latch at 30 fps
 - **Default-output takeover** — one click makes the System strip your
   default sink so *all* desktop audio flows through the mixer

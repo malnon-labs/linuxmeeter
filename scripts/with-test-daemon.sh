@@ -31,8 +31,7 @@ mkdir -p "$DIR/run" "$DIR/config/pipewire/pipewire.conf.d"
 chmod 700 "$DIR/run"
 
 # Drop-in over the distro's stock pipewire.conf: fixed clock (so metering maths
-# are predictable) plus one null sink named alsa_output.* — the engine only
-# treats alsa_/bluez_ nodes as real devices.
+# are predictable) plus one null sink standing in for a sound card.
 cat > "$DIR/config/pipewire/pipewire.conf.d/10-linuxmeeter-test.conf" <<'EOF'
 context.properties = {
     default.clock.rate        = 48000
