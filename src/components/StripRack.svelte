@@ -54,7 +54,8 @@
     --channel-max: 150px;
     flex: 1;
     display: flex;
-    justify-content: center;
+    /* `safe`: when the strips overflow, keep the left ones reachable. */
+    justify-content: safe center;
     align-items: stretch;
     min-width: 0;
     min-height: 0;
