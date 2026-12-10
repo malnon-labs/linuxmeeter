@@ -54,3 +54,17 @@ export function powerSum(dbs: number[]): number {
   for (const db of dbs) if (db > -85) p += Math.pow(10, db / 10);
   return p <= 0 ? -90 : 10 * Math.log10(p);
 }
+
+/** Closest two labels may sit, in px (the font is 9px). */
+const TICK_GAP = 12;
+/** Most useful first: unity, the ends, then the in-between steps. */
+const TICK_PRIORITY = [0, 12, -60, -12, -30, 6, -6, -20, -40];
+
+/** The dB labels that fit on a scale `height` px tall, top to bottom. */
+export function scaleTicks(height: number): number[] {
+  const shown: number[] = [];
+  for (const db of TICK_PRIORITY) {
+    if (shown.every((other) => Math.abs(dbToPos(other) - dbToPos(db)) * height >= TICK_GAP)) shown.push(db);
+  }
+  return shown.sort((a, b) => b - a);
+}

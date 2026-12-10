@@ -1,13 +1,11 @@
 <script lang="ts">
-  import { dbToPos } from "../lib/utils/db";
-
-  const TICKS = [12, 6, 0, -6, -12, -20, -30, -40, -60];
+  import { dbToPos, scaleTicks } from "../lib/utils/db";
 
   let h = $state(200);
 </script>
 
 <div class="scale" bind:clientHeight={h}>
-  {#each TICKS as db}
+  {#each scaleTicks(h) as db (db)}
     <div class="tick" class:zero={db === 0} style:top="{(1 - dbToPos(db)) * h}px">
       {db === 0 ? "0" : Math.abs(db)}<i></i>
     </div>

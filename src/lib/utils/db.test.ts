@@ -9,6 +9,7 @@ import {
   posToDb,
   powerSum,
 } from "./db";
+import { scaleTicks } from "./db";
 
 describe("fader taper", () => {
   it("bottoms out at silence and tops out at +12", () => {
@@ -114,5 +115,19 @@ describe("power sum", () => {
 
   it("does not change a single signal", () => {
     expect(powerSum([-12])).toBeCloseTo(-12, 6);
+  });
+});
+
+describe("scaleTicks", () => {
+  it("labels every step when there is room", () => {
+    expect(scaleTicks(220)).toEqual([12, 6, 0, -6, -12, -20, -30, -40, -60]);
+  });
+
+  it("thins the labels on a short fader so they do not overlap", () => {
+    const ticks = scaleTicks(70);
+    expect(ticks).toContain(0);
+    for (let i = 1; i < ticks.length; i++) {
+      expect((dbToPos(ticks[i - 1]!) - dbToPos(ticks[i]!)) * 70).toBeGreaterThanOrEqual(12);
+    }
   });
 });

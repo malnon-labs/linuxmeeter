@@ -18,3 +18,25 @@ export async function minimize(): Promise<void> {
 export async function close(): Promise<void> {
   if (IS_TAURI) await (await win()).close();
 }
+
+/** Window content size in logical px, unaffected by page zoom. */
+export async function windowSize(): Promise<{ width: number; height: number }> {
+  if (!IS_TAURI) return { width: window.innerWidth, height: window.innerHeight };
+  const w = await win();
+  const [size, scale] = await Promise.all([w.innerSize(), w.scaleFactor()]);
+  return { width: size.width / scale, height: size.height / scale };
+}
+
+export async function onWindowResize(cb: () => void): Promise<void> {
+  if (IS_TAURI) await (await win()).onResized(cb);
+  else window.addEventListener("resize", cb);
+}
+
+export async function setPageZoom(zoom: number): Promise<void> {
+  if (IS_TAURI) {
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    await getCurrentWebview().setZoom(zoom);
+  } else {
+    document.documentElement.style.setProperty("zoom", String(zoom));
+  }
+}
