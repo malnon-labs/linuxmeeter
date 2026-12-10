@@ -24,7 +24,8 @@
 <style>
   .routes {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    /* Hardware buses on the first row, virtual ones on the second. */
+    grid-template-columns: repeat(3, 1fr);
     gap: 4px;
   }
   .rbtn {
